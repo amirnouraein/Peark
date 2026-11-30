@@ -148,6 +148,15 @@ struct KeyCombo: Codable, Hashable {
         flags.contains(tabNumberModifier)
     }
 
+    /// What is held with the top row to go to a space: ⌃, or ⌘ with spaces on ⌘.
+    static var spaceNumberModifier: NSEvent.ModifierFlags { spacesOnCommand ? .command : .control }
+
+    /// Whether the spaces' numbers should show (idea 1451): their modifier
+    /// held, alone or with others, as the tabs' is.
+    static func holdsSpaceNumbers(_ flags: NSEvent.ModifierFlags) -> Bool {
+        flags.contains(spaceNumberModifier)
+    }
+
     /// The tab numbers as menus write them: "⌘1–⌘9", or "⌃1–⌃9".
     static var tabNumbers: String { spacesOnCommand ? "⌃1–⌃9" : "⌘1–⌘9" }
 
@@ -280,6 +289,11 @@ struct Command: Identifiable {
             $0.switchTabs(backwards: false)
         },
         Command("tabs.previous", "Previous Tab", .tabs, KeyCombo("[", shift: true)) { $0.step(-1) },
+        // A jump list of the tabs you were on, one press a step: no key of
+        // their own, so nothing changes for anyone who doesn't set one
+        // (⌃- and ⌃= are free).
+        Command("tabs.visitedBack", "Previous Visited Tab", .tabs, nil) { $0.jumpTab(back: true) },
+        Command("tabs.visitedForward", "Next Visited Tab", .tabs, nil) { $0.jumpTab(back: false) },
         Command("tabs.search", "Search Tabs…", .tabs, KeyCombo("k")) { browser in
             browser.searchTabsKey()
         },
@@ -330,6 +344,8 @@ struct Command: Identifiable {
         Command("tabs.closeOthers", "Close Other Tabs", .tabs, nil) { browser in
             if let tab = browser.active { browser.closeOthers(but: tab) }
         },
+        // No key until you give one, as Pin Tab (#1790).
+        Command("tabs.sleep", "Put Tab to Sleep", .tabs, nil) { $0.sleepFront() },
         Command("tabs.mute", "Stop Sound in Tab", .tabs, KeyCombo("m", shift: true)) { $0.pauseMedia() },
 
         Command("bookmarks.add", "Add This Page", .bookmarks, KeyCombo("b", shift: true)) { $0.bookmarkCurrent() },

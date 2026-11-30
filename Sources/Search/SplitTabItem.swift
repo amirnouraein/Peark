@@ -2,9 +2,13 @@ import SwiftUI
 
 /// A split's one place in the row. In the column its pages are lines, one
 /// under the other — two, three or four — joined by hairlines: halves side
-/// by side in 232 points would cut most titles to a dozen letters. Across the top they sit side by
-/// side, with a single cross at the end for the half under the pointer — two
-/// crosses next to each other are two chances to close the wrong page.
+/// by side in 232 points would cut most titles to a dozen letters. Asked for
+/// (Preferences.splitsInOneLine), they share one line instead, side by side
+/// as they are on the stage, each an even share of the column's width, each
+/// with its own cross at its end while the pointer is on it. Across the top
+/// they sit side by side, with a single cross at the end for the half under
+/// the pointer — two crosses next to each other are two chances to close the
+/// wrong page.
 ///
 /// The page the keys go to wears the live grey, the same one that glides
 /// from tab to tab, so it glides from one half to the other too.
@@ -35,6 +39,9 @@ struct SplitTabItem: View {
     @ObservedObject private var separation = PairSeparation.shared
 
     private var stacked: Bool { width == nil }
+    /// In the column, its pages side by side on one line rather than a line
+    /// each (Preferences.splitsInOneLine).
+    private var oneLine: Bool { stacked && prefs.splitsInOneLine }
     /// Across the top, the outline is as tall as a tab's pill (28 points)
     /// rather than the strip, so a pair stands as high as the tabs beside it.
     private var inset: CGFloat { stacked ? 0 : max(0, (height - SplitTabHalf.pillHeight) / 2) }
@@ -42,7 +49,23 @@ struct SplitTabItem: View {
 
     var body: some View {
         Group {
-            if stacked {
+            if oneLine {
+                HStack(spacing: 0) {
+                    ForEach(pages.indices, id: \.self) { index in
+                        if index > 0 {
+                            // A line between each two, gone while either is lit.
+                            Rectangle()
+                                .fill(Palette.hairline)
+                                .frame(width: 1)
+                                .padding(.vertical, 7)
+                                .opacity(lit(pages[index - 1]) || lit(pages[index]) ? 0 : 1)
+                                .allowsHitTesting(false)
+                        }
+                        half(at: index)
+                    }
+                }
+                .frame(height: height)
+            } else if stacked {
                 VStack(spacing: 0) {
                     ForEach(pages.indices, id: \.self) { index in
                         half(at: index)
@@ -113,6 +136,7 @@ struct SplitTabItem: View {
             browser: browser,
             prefs: prefs,
             tab: tab,
+            nav: tab.nav,
             focused: focused == tab.id,
             stacked: stacked,
             first: index == 0,
@@ -173,6 +197,7 @@ private struct SplitTabHalf: View {
     @ObservedObject var browser: Browser
     @ObservedObject var prefs: Preferences
     @ObservedObject var tab: Tab
+    @ObservedObject var nav: Navigation
     let focused: Bool
     let stacked: Bool
     /// The top half in the column, the left one across the top.
@@ -195,10 +220,13 @@ private struct SplitTabHalf: View {
     let pill: Namespace.ID
     @Binding var hovered: Tab.ID?
     @State private var selectedOnPress = false
+    /// The page process's memory, in the title's place once the pointer has
+    /// rested here (Settings › Tabs › Memory).
+    @State private var memory: String?
 
     private var hovering: Bool { hovered == tab.id }
     private var title: String { tab.label.isEmpty ? "New Tab" : tab.label }
-    private var playing: Bool { !tab.loading && (tab.noisy || tab.muted) }
+    private var playing: Bool { !nav.loading && (tab.noisy || tab.muted) }
     /// Never in a copy that takes no clicks (the map of every space's rows):
     /// a second field there takes the keys and ends the edit (see SideRow).
     private var editing: Bool { interactive && browser.editingTab == tab.id }
@@ -261,6 +289,7 @@ private struct SplitTabHalf: View {
                     SplitDropZone(browser: browser, tab: tab, kind: .strip)
                 }
             }
+            .overlay { if interactive && stacked && browser.prefs.dropsOntoTabs { MergeHint(browser: browser, tab: tab) } }
     }
 
     var body: some View {
@@ -272,6 +301,8 @@ private struct SplitTabHalf: View {
             .accessibilityAction(named: "Focus page") { browser.focusPane(tab) }
             .accessibilityAction(named: "Close tab") { if interactive { browser.close(tab) } }
             .help(title)
+            .tabMemoryTitle(tab, enabled: prefs.showsTabMemory && interactive && !editing && !narrow,
+                            hovering: hovering, memory: $memory)
     }
 
     /// The grey's shape: round, but square on the side it shares with the
@@ -282,7 +313,9 @@ private struct SplitTabHalf: View {
         // beside one that isn't.
         let before: CGFloat = !first && joinedBefore ? 0 : round
         let after: CGFloat = !last && joinedAfter ? 0 : round
-        let radii: RectangleCornerRadii = stacked
+        // One under the other in the column, unless its pages share a line
+        // there (Preferences.splitsInOneLine); side by side across the top.
+        let radii: RectangleCornerRadii = stacked && !prefs.splitsInOneLine
             ? .init(topLeading: before, bottomLeading: after, bottomTrailing: after, topTrailing: before)
             : .init(topLeading: before, bottomLeading: before, bottomTrailing: after, topTrailing: after)
         return UnevenRoundedRectangle(cornerRadii: radii, style: .continuous)
@@ -362,7 +395,7 @@ private struct SplitTabHalf: View {
                     TitleAtRest(label: title, rest: rest, shown: atRest, hovering: hovering,
                                 size: stacked ? prefs.sideTitle : 12,
                                 colour: focused ? Palette.ink : hovering ? Palette.ink.opacity(0.7) : Palette.muted,
-                                roomy: stacked, dim: dim, record: stacked ? nil : tab.id)
+                                roomy: stacked, dim: dim, record: stacked ? nil : tab.id, memory: memory)
                 }
             }
         }
@@ -373,7 +406,7 @@ private struct SplitTabHalf: View {
         if playing {
             Speaker(tab: tab)
                 .padding(.trailing, stacked && hovering ? 3 : 0)
-        } else if tab.loading && !(stacked && hovering) {
+        } else if nav.loading && !(stacked && hovering) {
             Ring(size: 10)
                 .padding(.trailing, 3)
         }

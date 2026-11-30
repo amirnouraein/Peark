@@ -262,15 +262,15 @@ struct Omnibox: View {
                     }
                 }
                 .frame(width: 14, height: 14)
-                // The row reads as 1.0.4's did, without the www; the key
-                // itself keeps it, for completing and going there.
-                Text(offer.kind == .suggested || offer.kind == .searched ? offer.key : Address.withoutWWW(offer.key))
+                let words = Row.words(for: offer)
+                Text(words.lead)
                     .font(.system(size: 13))
                     .foregroundStyle(Palette.ink)
                     .lineLimit(1)
+                    .layoutPriority(1)
 
-                if !offer.title.isEmpty {
-                    Text(offer.title)
+                if let after = words.after {
+                    Text(after)
                         .font(.system(size: 12))
                         .foregroundStyle(Palette.muted)
                         .lineLimit(1)
@@ -313,6 +313,26 @@ struct Omnibox: View {
             Image(systemName: name)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(Palette.muted)
+        }
+
+        /// What the row says, in order: a page's title, then its address in
+        /// grey, as an open tab's row already read (idea 1450). Led by the
+        /// address, five Google Docs read as five docs.google.com/document/d/…
+        /// with their names cut off after them. Without a title, or with one
+        /// that is only its address, the address alone. The address loses
+        /// the www, as in 1.0.4; the key keeps it, for completing and going
+        /// there. Words, commands and other devices' tabs read as before.
+        static func words(for offer: Suggestion) -> (lead: String, after: String?) {
+            let address = offer.kind == .suggested || offer.kind == .searched ? offer.key : Address.withoutWWW(offer.key)
+            let title = offer.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch offer.kind {
+            case .visited, .bookmark, .known:
+                let bare = address.hasSuffix("/") ? String(address.dropLast()) : address
+                guard !title.isEmpty, title.lowercased() != bare.lowercased() else { return (address, nil) }
+                return (title, address)
+            default:
+                return (address, title.isEmpty ? nil : offer.title)
+            }
         }
 
         /// The site's first letter, as History's lines wear it: an open
@@ -533,6 +553,12 @@ struct AddressField: NSViewRepresentable {
         self.size = size
     }
 
+    /// A field standing on a page's pane is not the one on show while a peek
+    /// covers it: the window's field is (see Browser.fieldOverPeek). The
+    /// pane's may still be made in the update that moves the field, so it is
+    /// kept from taking the keys by where it stands, not by when it was made.
+    private var takesKeys: Bool { !(tab != nil && browser.fieldOverPeek) }
+
     func makeCoordinator() -> Coordinator { Coordinator(browser: browser) }
 
     /// The field each window made last: the one on show. SwiftUI can make a
@@ -544,7 +570,7 @@ struct AddressField: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Field {
         let field = Field()
-        Self.shown.setObject(field, forKey: browser)
+        if takesKeys { Self.shown.setObject(field, forKey: browser) }
         field.delegate = context.coordinator
         field.wanted = { [weak coordinator = context.coordinator, weak field] in
             guard let coordinator, let field else { return false }
@@ -763,10 +789,13 @@ struct AddressField: NSViewRepresentable {
             self.browser = browser
         }
 
+        /// See AddressField.takesKeys.
+        @MainActor private var takesKeys: Bool { !(tab != nil && browser.fieldOverPeek) }
+
         /// Whether `field` should have the keys: the one on show, over the
         /// page in front, with no tab being renamed.
         @MainActor func wantsKeys(_ field: Field) -> Bool {
-            (tab == nil || tab == browser.activeID) && browser.fieldShowing && browser.editingTab == nil
+            takesKeys && (tab == nil || tab == browser.activeID) && browser.fieldShowing && browser.editingTab == nil
                 && AddressField.shown.object(forKey: browser) === field
         }
 
@@ -776,7 +805,7 @@ struct AddressField: NSViewRepresentable {
             // request reaches the field over the page just left too, in the
             // moment before it goes: answered there, the keys went with it
             // and were left to the window, which beeps at every key.
-            guard tab == nil || tab == browser.activeID else { return }
+            guard takesKeys, tab == nil || tab == browser.activeID else { return }
             // One on its way out has no keys to take.
             guard AddressField.shown.object(forKey: browser) === field else { return }
             guard let window = field.window else {

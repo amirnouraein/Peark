@@ -144,6 +144,32 @@ extension Browser {
     }
 
     /// The last window closed with the app running (Browsers.closing):
+    /// the sound its tabs play stops, as closing the window stops it in
+    /// Safari and Chrome, and those tabs can then sleep with the others
+    /// (#1825). A video floated out of the window or in Picture in Picture
+    /// is still on screen and plays on; a call or a screen recording goes
+    /// on too. The tabs it paused, for the bench and the tests.
+    @discardableResult
+    func hushShut() -> [Tab] {
+        guard shut else { return [] }
+        let hushed = (tabs + parkedTabs).filter(hushesOnShut)
+        // An empty handler, not nil: see Tab.discard (#1031).
+        for tab in hushed { tab.built?.pauseAllMediaPlayback {} }
+        return hushed
+    }
+
+    /// Whether closing the last window stops this tab's sound (hushShut).
+    func hushesOnShut(_ tab: Tab) -> Bool {
+        guard tab.noisy else { return false }
+        if tab.floating || tab.inPictureInPicture || floating == tab.id || pictured == tab.id { return false }
+        if let web = tab.built {
+            if web.cameraCaptureState != .none || web.microphoneCaptureState != .none { return false }
+            if #available(macOS 15.4, *), ExtensionCapture.screen(web) { return false }
+        }
+        return true
+    }
+
+    /// The last window closed with the app running (Browsers.closing):
     /// nothing is on screen any more, so every tab the rules here let go
     /// sleeps now rather than half an hour on, as Safari and Chrome close
     /// theirs. The tabs stay, with their history, place and picture, for
@@ -170,9 +196,11 @@ extension Browser {
 
     /// Why a tab has to stay awake — nil when nothing keeps it. The clock is
     /// the caller's business; this is everything else.
-    func awake(because tab: Tab) -> String? {
+    /// `onScreen` false asks for every other reason: what keeps the tab in
+    /// front awake once it is left (see sleepFront).
+    func awake(because tab: Tab, onScreen: Bool = true) -> String? {
         // With the last window closed (`shut`) nothing is on screen.
-        if !shut, visibleTabIDs.contains(tab.id) { return "on screen" }
+        if onScreen, !shut, visibleTabIDs.contains(tab.id) { return "on screen" }
         if tab.pin != nil, let kept = pinKept(tab) { return kept }
         if tab.bench { return "a bench tab" }
         if tab.isBlank { return "blank" }
@@ -217,7 +245,7 @@ extension Browser {
         if DevToolsPackages.busy(tab) { return "a developer tool is open" }
         if keepsAwake(tab) { return "kept awake for this site" }
         if tab.noisy { return "playing sound" }
-        if tab.floating || floating == tab.id || pictured == tab.id { return "its video is out" }
+        if tab.floating || tab.inPictureInPicture || floating == tab.id || pictured == tab.id { return "its video is out" }
         if let web = tab.built {
             if web.cameraCaptureState != .none || web.microphoneCaptureState != .none { return "on a call" }
             if #available(macOS 15.4, *), ExtensionCapture.screen(web) { return "recording the screen" }
@@ -235,6 +263,32 @@ extension Browser {
             return "the page on screen came from it"
         }
         return nil
+    }
+
+    /// Tabs › Put Tab to Sleep, and a key of your own for it (#1729, #1790):
+    /// the right-click menu's Put to Sleep, for the tab in front, which
+    /// `sleep` leaves alone as on screen. It is left first, for the tab
+    /// looked at before, as closing a pin leaves it, then let go. Whatever
+    /// else keeps it awake (sound, a call, something typed, a pin in the
+    /// space on screen) is said, and the tab stays in front. Not in Split
+    /// View, where leaving one page takes its pair off screen too.
+    func sleepFront() {
+        guard let tab = active, tab.isWeb, activeSplit == nil else { return }
+        if let reason = awake(because: tab, onScreen: false) {
+            announce("Stays awake: \(reason)")
+            return
+        }
+        tab.unsaved { [weak self, weak tab] typed in
+            guard let self, let tab, self.active === tab else { return }
+            if typed {
+                self.announce("Stays awake: holding something typed")
+                return
+            }
+            self.leave(tab)
+            self.sleep(tab) { outcome in
+                if outcome != "asleep" { self.announce("Stays awake: \(outcome)") }
+            }
+        }
     }
 
     /// Asks the page whether it holds anything typed, pictures it, then lets

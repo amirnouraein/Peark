@@ -144,7 +144,18 @@ additively:
   over a non-empty one of its own: it keeps its own and writes it again with
   `at` later than the empty one's, so every device gets it back. (So
   removing a list's last items on another device doesn't carry to a Mac
-  that still has them; `spaces` is never empty.)
+  that still has them; `spaces` is never empty.) The iPhone sends `[]` for
+  `pins.<space>` only after the last pin is unpinned by hand there, and
+  takes the Mac's list when it comes back; with no pins of its own and
+  pins in its iCloud copy, it puts those back instead of sending `[]`. It
+  never writes `spaces`.
+- **Spaces go one at a time (idea 1458).** A `spaces` list that lacks two or
+  more of the spaces a Mac has (the first never counts) is taken for a
+  device that hadn't read its own, not for deletions: the Mac keeps its
+  list and writes it again, as for an empty one. A device writes `spaces`
+  after each deletion, so deleting several, one after another, still
+  carries; only a list that drops several at once (a Mac that was away
+  while two were deleted) doesn't.
 - **No echo.** Each app keeps the last JSON it wrote or read per record, in
   its own canonical encoding (sorted keys), and sends only when the new
   JSON differs.
@@ -157,6 +168,11 @@ additively:
 - **Spaces.** A space deleted on the Mac leaves `spaces`, the first one
   included. Its `pins.<space>` record may stay in iCloud; it's ignored.
   An iPhone showing a space that's gone falls back to the first in `spaces`.
+  A Mac with spaces off shows only its home, which each Mac keeps on its
+  own; one whose home is still the first space, with no pins or pin
+  folders there, takes the first in `spaces` as its home when that one has
+  some (and shares the first's sign-ins), and its empty first space leaves
+  `spaces` (idea 1457). Records and the iPhone are unchanged.
 - **Mac only, not in this contract:** pins shown in every space (shared
   pins), the folder sync (it may be on beside this one: that Mac then
   carries pins, spaces, bookmarks and settings between the two), a space's

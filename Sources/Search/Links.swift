@@ -32,14 +32,26 @@ final class Links: NSObject, NSApplicationDelegate {
 
     /// Only the user's Quit command asks; updater and system termination
     /// still go straight through the existing cleanup below.
-    @MainActor static func shouldQuit() -> Bool {
+    ///
+    /// Asks whenever Settings › General › Ask before quitting is on, or while
+    /// any download is still running so ⌘Q doesn't silently stop it (#1528,
+    /// idea 1154).
+    @MainActor static func shouldQuit(activeDownloads: Int? = nil) -> Bool {
         guard !askingToQuit else { return false }
-        guard Store.settings.bool(forKey: Preferences.confirmQuitKey) else { return true }
+        let activeDownloads = activeDownloads ?? Shared.fetches.activeCount
+        let confirms = Store.settings.bool(forKey: Preferences.confirmQuitKey)
+        guard confirms || activeDownloads > 0 else { return true }
         askingToQuit = true
         defer { askingToQuit = false }
         let alert = NSAlert()
         alert.messageText = "Quit Search?"
-        alert.informativeText = "Your windows and tabs will close."
+        if activeDownloads == 1 {
+            alert.informativeText = "A download is still in progress. Quitting now will stop it."
+        } else if activeDownloads > 1 {
+            alert.informativeText = "\(activeDownloads) downloads are still in progress. Quitting now will stop them."
+        } else {
+            alert.informativeText = "Your windows and tabs will close."
+        }
         alert.addButton(withTitle: "Quit").keyEquivalent = ""
         let cancel = alert.addButton(withTitle: "Cancel")
         alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
@@ -59,6 +71,19 @@ final class Links: NSObject, NSApplicationDelegate {
         let waiting = MainActor.assumeIsolated { Browser.cancelAllFileImports() }
         guard waiting else {
             terminationPending = false
+            // Session cookies a page's fetch set since the last look, which
+            // WebKit announced to nobody: read once more, a second at most,
+            // and the quit asked for again (a few ms measured). Not
+            // .terminateLater, whose wait runs no MainActor work nor
+            // WebKit's reply, so the read never ended. A logout, restart or
+            // shutdown isn't held up: cancelled, it would be cancelled too;
+            // the stores are read every few seconds while in use anyway.
+            if !Links.systemQuit {
+                let saving = MainActor.assumeIsolated {
+                    SessionCookies.saveBeforeQuit { sender.terminate(nil) }
+                }
+                if saving { return .terminateCancel }
+            }
             // Only once the quit goes ahead: while it waits on an import,
             // a window closed is closed for good.
             MainActor.assumeIsolated { Browsers.quitting = true }
@@ -80,6 +105,14 @@ final class Links: NSObject, NSApplicationDelegate {
         // Returning from AppKit's first terminate call lets MainActor finish
         // the worker continuation and remove it from Browser's registry.
         return .terminateCancel
+    }
+
+    /// A quit sent by macOS for a logout, restart or shutdown: its Apple
+    /// Event says why ('why?'), one from a menu, ⌘Q or a script doesn't.
+    static var systemQuit: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventClass == AEEventClass(kCoreEventClass), event.eventID == AEEventID(kAEQuitApplication) else { return false }
+        return event.paramDescriptor(forKeyword: AEKeyword(0x7768_793F)) != nil  // 'why?'
     }
 
     func applicationWillTerminate(_ notification: Notification) {

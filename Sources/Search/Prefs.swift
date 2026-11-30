@@ -355,6 +355,11 @@ final class Preferences: ObservableObject {
             else { store.removeObject(forKey: "home.theme.image") }
         }
     }
+    /// Show the Home background behind the sidebar or tab strip on a blank
+    /// tab, matching the Themes preview (#1807). Off unless turned on.
+    @Published var homeThemeBehindSidebar: Bool {
+        didSet { store.set(homeThemeBehindSidebar, forKey: "home.theme.behindSidebar") }
+    }
     /// Titles down a side instead of across the top.
     @Published var sidebar: Bool {
         didSet { store.set(sidebar, forKey: "sidebar") }
@@ -386,12 +391,21 @@ final class Preferences: ObservableObject {
     @Published var roomyTabs: Bool {
         didSet { store.set(roomyTabs, forKey: "sidebar.roomy") }
     }
+    /// With Roomier tabs, the pinned squares grow with the rows (idea 1383);
+    /// turned off, roomy rows keep the usual squares, as in Arc, for a small
+    /// screen (idea 1484). On unless turned off: no line reads as on.
+    @Published var roomySquares: Bool {
+        didSet { store.set(roomySquares, forKey: "sidebar.roomy.squares") }
+    }
     /// The foot's doors — spaces, extensions, bookmarks, downloads — up in
     /// the lights' row, right of back, forward and reload, and no foot.
     /// Only where they fit; a column too narrow keeps them at the bottom.
     /// Off unless asked for.
     @Published var doorsUp: Bool {
         didSet { store.set(doorsUp, forKey: "sidebar.doorsUp") }
+    }
+    @Published var extensionsAtAddress: Bool {
+        didSet { store.set(extensionsAtAddress, forKey: "extensions.atAddress") }
     }
     /// A door right of the window's buttons that folds the column away, as
     /// ⌘S does (see FoldDoor). Only with titles in the column; off unless
@@ -410,6 +424,13 @@ final class Preferences: ObservableObject {
     /// asked for; Settings › Appearance › Tabs.
     @Published var foldsToIcons: Bool {
         didSet { store.set(foldsToIcons, forKey: "sidebar.foldIcons") }
+    }
+    /// A column folded with ⌘S comes back only with ⌘S: the pointer at the
+    /// window's edge, or flung past it, leaves it folded. Off unless asked
+    /// for; Settings › Appearance › Tabs › The column. A column hidden until
+    /// the edge still comes from the edge, which is what that one is for.
+    @Published var foldStaysPut: Bool {
+        didSet { store.set(foldStaysPut, forKey: "sidebar.foldStays") }
     }
     /// Whether ⌘S does that as things are set: with the tabs down a side,
     /// and not with the column kept folded, where ⌘S is what brings it out
@@ -448,6 +469,8 @@ final class Preferences: ObservableObject {
     /// One tab's line in the column, and the size its title is set in.
     var sideRow: CGFloat { iconColumn ? Metrics.iconTile : roomyTabs ? 36 : 28 }
     var sideTitle: CGFloat { roomyTabs ? 14 : 12.5 }
+    /// A pinned square at its tallest in the column (SideBar.square).
+    var pinSquare: CGFloat { SideBar.square(roomy: roomyTabs, squares: roomySquares) }
     /// How wide the column is. Pulled by its edge, and remembered.
     @Published var sideWidth: CGFloat {
         didSet { store.set(Double(sideWidth), forKey: "sidebar.width") }
@@ -463,6 +486,12 @@ final class Preferences: ObservableObject {
     /// it goes edge to edge there, as asked for on #607.
     @Published var cardsInFullScreen: Bool {
         didSet { store.set(cardsInFullScreen, forKey: "layout.cardsFullScreen") }
+    }
+    /// The window's own corners square while ⌘S has the column folded away,
+    /// the page then reaching every edge of it; round again as the column
+    /// comes back (see WindowCorners). Off unless turned on.
+    @Published var squareFolded: Bool {
+        didSet { store.set(squareFolded, forKey: "window.squareFolded") }
     }
     /// The page's address always in sight (see AddressLine.swift).
     @Published var addressLine: Bool {
@@ -489,6 +518,7 @@ final class Preferences: ObservableObject {
     /// The row above the page is drawn: the address in sight, put there,
     /// with the tabs down a side. Across the top, the strip has all of it.
     var toolbar: Bool { addressLine && sidebar && addressPlace == .page }
+    var extensionsAtAddressShown: Bool { extensionsAtAddress && sidebar && !iconColumn && addressLine && !toolbar }
     /// The ground the card and the column sit on as glass: what is behind
     /// the window shows through, blurred (see Glass.swift). Off unless
     /// turned on.
@@ -716,6 +746,11 @@ final class Preferences: ObservableObject {
     @Published var showsTabShortcuts: Bool {
         didSet { store.set(showsTabShortcuts, forKey: "tabs.shortcuts") }
     }
+    /// A tab's page process shown in place of its title once the pointer has
+    /// rested on the tab (Settings › Tabs › Memory). Off unless turned on.
+    @Published var showsTabMemory: Bool {
+        didSet { store.set(showsTabMemory, forKey: "tabs.memory") }
+    }
     @Published var showsReading: Bool {
         didSet { store.set(showsReading, forKey: "tabs.reading") }
     }
@@ -769,6 +804,12 @@ final class Preferences: ObservableObject {
     /// turned on (idea 1076).
     @Published var tabClickKeepsName: Bool {
         didSet { store.set(tabClickKeepsName, forKey: "tabs.clickKeepsName") }
+    }
+    @Published var tidiesTitles: Bool {
+        didSet {
+            store.set(tidiesTitles, forKey: "tabs.tidy")
+            if tidiesTitles != oldValue { TidyTitles.turned(tidiesTitles) }
+        }
     }
     /// A click on the tab you're on renames it, as Rename in its menu does,
     /// instead of opening its address. Not in the column of icons, which has
@@ -1203,6 +1244,11 @@ final class Preferences: ObservableObject {
     @Published var bookmarksNewTabOnly: Bool {
         didSet { store.set(bookmarksNewTabOnly, forKey: "bookmarks.newTabOnly") }
     }
+    /// Bookmark This Tab in a tab's right-click menu, and Bookmark This Page
+    /// in the page's, beside ⇧⌘B. Off unless asked for.
+    @Published var bookmarksFromMenu: Bool {
+        didSet { store.set(bookmarksFromMenu, forKey: "bookmarks.fromMenu") }
+    }
     /// Whether the bookmarks bar is in the column now: the bar shown, asked
     /// for there, and the tabs down a side. With the bar hidden it is hidden
     /// in the column too (Show Bookmarks Bar still says where it is); with
@@ -1388,6 +1434,12 @@ final class Preferences: ObservableObject {
     @Published var pinLinksOpenTabs: Bool {
         didSet { store.set(pinLinksOpenTabs, forKey: "pins.linksNewTab") }
     }
+    /// A pinned row wears a cross rather than a minus, and the cross deletes
+    /// the pin, as the tab menu's Delete does (idea 1453); a pin put down
+    /// keeps its cross too. Off, the minus puts the pin down, as in Arc.
+    @Published var pinCrossDeletes: Bool {
+        didSet { store.set(pinCrossDeletes, forKey: "pins.crossDeletes") }
+    }
     /// A pin's ⌘ number pressed again, on that pin, goes back to the tab
     /// you were on before it.
     /// Always on since the Settings rework (Drice, 24 Oct 2026): it only
@@ -1455,6 +1507,23 @@ final class Preferences: ObservableObject {
     /// adds a command, so there is no switch. Still a property, for the
     /// code that asks and the tests that turn it off; never written.
     @Published var splitView = true
+    /// A tab carried down the column and held over the middle of another
+    /// tab pairs the two in Split View when let go (see TabMerge). It changes
+    /// how a carried tab passes the others (Carried.slot(pointer:)), so off
+    /// unless asked for (PR 1497 review, Drice).
+    @Published var splitsOnDrop: Bool {
+        didSet { store.set(splitsOnDrop, forKey: "tabs.dropOnto") }
+    }
+    /// A split in the column as one line, its pages side by side, rather
+    /// than a line for each page. Only with splitsOnDrop on, and off unless
+    /// asked for as well: it changes how every split in the column looks.
+    @Published var splitsSideBySide: Bool {
+        didSet { store.set(splitsSideBySide, forKey: "tabs.splitRow") }
+    }
+    /// What the column goes by: a tab dropped onto a tab splits them.
+    var dropsOntoTabs: Bool { splitView && splitsOnDrop }
+    /// What the column goes by: a split is one line, side by side.
+    var splitsInOneLine: Bool { dropsOntoTabs && splitsSideBySide }
     /// ⌃W, ⌃R, ⌃M and ⌃O on the ⌃Tab switcher's card picked, with the keys
     /// listed under the tabs (see TabSwitcher.Action).
     /// Always on since the Settings rework (Drice, 24 Oct 2026): it only
@@ -1572,6 +1641,7 @@ final class Preferences: ObservableObject {
         homeTheme = store.string(forKey: "home.theme").flatMap(HomeTheme.stored) ?? .off
         homeThemeImage = store.string(forKey: "home.theme.image")
         homeTuning = HomeTuning.read(store.string(forKey: "home.tuning")) ?? HomeTuning()
+        homeThemeBehindSidebar = store.bool(forKey: "home.theme.behindSidebar")
         // Before the first window, and not deferred: the window that is about
         // to be made should be made in the right appearance. Through `shared`
         // rather than `NSApp`: on macOS 14 SwiftUI builds this before it has
@@ -1587,10 +1657,13 @@ final class Preferences: ObservableObject {
         sideHides = store.bool(forKey: "sidebar.hides")
         slidesColumn = store.bool(forKey: Motion.slidesKey)
         roomyTabs = store.bool(forKey: "sidebar.roomy")
+        roomySquares = store.object(forKey: "sidebar.roomy.squares") as? Bool ?? true
         doorsUp = store.bool(forKey: "sidebar.doorsUp")
+        extensionsAtAddress = store.bool(forKey: "extensions.atAddress")
         foldButton = store.bool(forKey: "sidebar.foldButton")
         sideIcons = store.bool(forKey: "sidebar.icons")
         foldsToIcons = store.bool(forKey: "sidebar.foldIcons")
+        foldStaysPut = store.bool(forKey: "sidebar.foldStays")
         narrowsToIcons = Retired.on("sidebar.narrowIcons", store)
         narrowed = store.bool(forKey: "sidebar.narrowed")
         // Built in, with no switch since 27 Nov 2026; a choice made before stands (see Retired).
@@ -1599,6 +1672,7 @@ final class Preferences: ObservableObject {
         sideWidth = min(Metrics.sideMax, max(Metrics.sideMin, CGFloat(width)))
         cards = store.object(forKey: "layout.cards") as? Bool ?? true
         cardsInFullScreen = store.bool(forKey: "layout.cardsFullScreen")
+        squareFolded = store.bool(forKey: "window.squareFolded")
         addressLine = store.bool(forKey: "address.shown")
         let fades = store.bool(forKey: "scrollbars.fade")
         scrollbarsFade = fades
@@ -1657,6 +1731,7 @@ final class Preferences: ObservableObject {
         engineSuggests = store.bool(forKey: "search.suggest")
         siteNotifications = store.object(forKey: "notifications.ask") as? Bool ?? true
         showsTabShortcuts = store.bool(forKey: "tabs.shortcuts")
+        showsTabMemory = store.bool(forKey: "tabs.memory")
         showsReading = Retired.off("tabs.reading", store)
         // Built in, with no switch since 27 Nov 2026; a choice made before stands (see Retired).
         showsPinCounts = Retired.on("tabs.pinCounts", store)
@@ -1671,6 +1746,7 @@ final class Preferences: ObservableObject {
         showsAddress = store.object(forKey: "tabs.address") as? Bool ?? true
         tabClickAddressOnly = Retired.off("tabs.clickAddressOnly", store)
         tabClickKeepsName = store.bool(forKey: "tabs.clickKeepsName")
+        tidiesTitles = store.bool(forKey: "tabs.tidy")
         tabClickRenames = store.bool(forKey: "tabs.clickRenames")
         tabRowDoubleClickLikeTitleBar = store.bool(forKey: "tabs.doubleClickTitleBar")
         shielded = store.object(forKey: "shield") as? Bool ?? true
@@ -1743,6 +1819,7 @@ final class Preferences: ObservableObject {
         pinFolderPeek = store.bool(forKey: "pins.folderPeek")
         pinCommandOpensTab = store.bool(forKey: "pins.commandNewTab")
         pinLinksOpenTabs = store.bool(forKey: "pins.linksNewTab")
+        pinCrossDeletes = store.bool(forKey: "pins.crossDeletes")
         // "Pins keep their site": built in, with no switch since 27 Nov 2026
         // (see Retired). Its two keys are read as the switch read them (see
         // Retired.chosen). Nothing is written here.
@@ -1793,6 +1870,8 @@ final class Preferences: ObservableObject {
         peekClick = store.string(forKey: "links.peekClick").flatMap(PeekClick.init(rawValue:)) ?? .shift
         peekStays = store.bool(forKey: "links.peek.stays")
         optionClickSplits = store.bool(forKey: "links.optionSplit")
+        splitsOnDrop = store.bool(forKey: "tabs.dropOnto")
+        splitsSideBySide = store.bool(forKey: "tabs.splitRow")
         splitControls = store.bool(forKey: "split.controls")
         backspaceGoesBack = store.bool(forKey: Preferences.backspaceKey)
         pinsPeek = keepsSite
@@ -1812,6 +1891,7 @@ final class Preferences: ObservableObject {
         bookmarksInSidebar = store.bool(forKey: "bookmarks.side")
         bookmarksIconsOnly = store.bool(forKey: "bookmarks.iconsOnly")
         bookmarksNewTabOnly = store.bool(forKey: "bookmarks.newTabOnly")
+        bookmarksFromMenu = store.bool(forKey: "bookmarks.fromMenu")
         alwaysShowsDownloads = store.bool(forKey: "downloads.button")
         downloadsOpening = store.string(forKey: "downloads.open").flatMap(DownloadsOpening.init(rawValue:)) ?? .tab
         let links = store.object(forKey: "links.show") as? Bool ?? true
@@ -1929,6 +2009,7 @@ final class Preferences: ObservableObject {
         take(\.homeTheme, "home.theme", store.string(forKey: "home.theme").flatMap(HomeTheme.stored), or: .off)
         take(\.homeThemeImage, store.string(forKey: "home.theme.image"))
         take(\.homeTuning, "home.tuning", HomeTuning.read(store.string(forKey: "home.tuning")), or: HomeTuning())
+        take(\.homeThemeBehindSidebar, store.bool(forKey: "home.theme.behindSidebar"))
         take(\.navigationLeft, store.bool(forKey: "toolbar.left"))
         take(\.compactStrip, store.bool(forKey: "tabs.compact"))
         take(\.sidebar, "sidebar", store.object(forKey: "sidebar") as? Bool,
@@ -1938,10 +2019,13 @@ final class Preferences: ObservableObject {
         take(\.sideHides, store.bool(forKey: "sidebar.hides"))
         take(\.slidesColumn, store.bool(forKey: Motion.slidesKey))
         take(\.roomyTabs, store.bool(forKey: "sidebar.roomy"))
+        take(\.roomySquares, "sidebar.roomy.squares", store.object(forKey: "sidebar.roomy.squares") as? Bool, or: true)
         take(\.doorsUp, store.bool(forKey: "sidebar.doorsUp"))
+        take(\.extensionsAtAddress, store.bool(forKey: "extensions.atAddress"))
         take(\.foldButton, store.bool(forKey: "sidebar.foldButton"))
         take(\.sideIcons, store.bool(forKey: "sidebar.icons"))
         take(\.foldsToIcons, store.bool(forKey: "sidebar.foldIcons"))
+        take(\.foldStaysPut, store.bool(forKey: "sidebar.foldStays"))
         take(\.narrowsToIcons, Retired.on("sidebar.narrowIcons", store))
         take(\.narrowed, store.bool(forKey: "sidebar.narrowed"))
         take(\.sideWidth, "sidebar.width", (store.object(forKey: "sidebar.width") as? Double).map { CGFloat($0) }
@@ -1950,6 +2034,7 @@ final class Preferences: ObservableObject {
             .flatMap { Preferences.sidePanelWidths.contains($0) ? $0 : nil }, or: 380)
         take(\.cards, "layout.cards", store.object(forKey: "layout.cards") as? Bool, or: true)
         take(\.cardsInFullScreen, store.bool(forKey: "layout.cardsFullScreen"))
+        take(\.squareFolded, store.bool(forKey: "window.squareFolded"))
         take(\.addressLine, store.bool(forKey: "address.shown"))
         take(\.scrollbarsFade, store.bool(forKey: "scrollbars.fade"))
         take(\.addressWidth, "address.width", store.string(forKey: "address.width").flatMap(AddressWidth.init), or: .small)
