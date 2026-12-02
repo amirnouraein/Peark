@@ -209,7 +209,7 @@ struct SettingsPanel: View {
 
     // MARK: - the rail
 
-    private var hits: [SettingsItem] { SettingsIndex.find(query) }
+    private var hits: [SettingsItem] { SettingsIndex.drawnOnce(SettingsIndex.find(query), prefs) }
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     private var pages: some View {
@@ -1000,6 +1000,11 @@ struct SettingsPanel: View {
                 set: { on in withAnimation(Motion.glide) { prefs.roomySquares = on } }
             ))
         case "sidebar.foldButton": Switch(on: $prefs.foldButton)
+        case "sidebar.narrowIcons":
+            Switch(on: Binding(
+                get: { prefs.narrowsToIcons },
+                set: { on in withAnimation(Motion.glide) { prefs.narrowsToIcons = on; if !on { prefs.narrowed = false } } }
+            ))
         case "sidebar.doorsUp":
             Switch(on: Binding(
                 get: { prefs.doorsUp },
@@ -1052,6 +1057,8 @@ struct SettingsPanel: View {
             .pickerStyle(.menu)
             .fixedSize()
         case "tabs.privateWindow": Switch(on: $prefs.privateTabsInSeparateWindow)
+        case "tabs.newPrivate": Switch(on: $prefs.newTabsArePrivate)
+        case "tabs.newEveryTime": Switch(on: $prefs.newTabEveryTime)
         case "tabs.keepWindow": Switch(on: $prefs.keepWindowAfterLast)
         case "tabs.closeWindowWithPage": Switch(on: $prefs.closesWindowWithLastPage)
         case "tabs.closeUnderField": Switch(on: $prefs.closeUnderField)
@@ -1071,6 +1078,7 @@ struct SettingsPanel: View {
                     .foregroundStyle(Palette.muted)
             }
         case "tabs.sleep.dim": Switch(on: $prefs.dimsSleepingTabs)
+        case "pins.colours": Switch(on: $prefs.pinColours)
         case "tabs.memory": Switch(on: $prefs.showsTabMemory)
         case "tabs.close.after":
             Picker("", selection: $prefs.tabLife) {
@@ -1191,6 +1199,7 @@ struct SettingsPanel: View {
         case "pins.crossDeletes": Switch(on: $prefs.pinCrossDeletes)
         case "newtab.floating": Switch(on: $prefs.floatingNewTab)
         case "field.window": Switch(on: $prefs.fieldOnWindow)
+        case "newtab.high": Switch(on: $prefs.newTabFieldHigh)
         case "newtab.arc": Switch(on: $prefs.arcTabPopup)
         case "start.fresh": Switch(on: $prefs.startsFresh)
         case "note.sharedpins", "note.pinback": Always()
@@ -1256,6 +1265,7 @@ struct SettingsPanel: View {
         case "tabs.dropOnto": Switch(on: $prefs.splitsOnDrop)
         case "tabs.splitRow": Switch(on: $prefs.splitsSideBySide)
         case "keys.backspaceBack": Switch(on: $prefs.backspaceGoesBack)
+        case "keys.escapeStops": Switch(on: $prefs.escapeStopsLoading)
         case "autoscroll": Switch(on: $prefs.autoScroll)
         case "wheel.smooth": Switch(on: $prefs.wheelGlides)
         case "launcher.on": Switch(on: $prefs.launcher)

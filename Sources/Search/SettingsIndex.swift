@@ -126,6 +126,17 @@ enum SettingsIndex {
     }
     /// The lines of a row that holds several.
     static func lines(of row: String) -> [SettingsItem] { items.filter { $0.within == row } }
+    /// The find field's results with no line drawn twice. A line whose row
+    /// was found too is left out, since the row shows it underneath. The
+    /// exception is a line that doesn't apply right now: its row hides it,
+    /// so it stays in the results on its own, dimmed.
+    @MainActor static func drawnOnce(_ found: [SettingsItem], _ prefs: Preferences) -> [SettingsItem] {
+        let ids = Set(found.map(\.id))
+        return found.filter { line in
+            guard let row = line.within, ids.contains(row) else { return true }
+            return !applies(line, prefs)
+        }
+    }
     /// Every row a page draws, Advanced included: what the cut in half
     /// of 27 Nov 2026 counted.
     static var drawn: [SettingsItem] { items.filter { !$0.findOnly && $0.within == nil } }
@@ -242,7 +253,7 @@ enum SettingsIndex {
               keys: [Motion.slidesKey], words: ["animation", "animate", "smooth", "slide", "sidebar", "arc"], advanced: true, within: "window.column"),
         .init(id: "sidebar.foldIcons", group: "window", icon: "arrow.down.right.and.arrow.up.left",
               title: "⌘S makes the column icons only", detail: "The tabs stay in sight as a narrow column of icons; ⌘S again brings the titles back",
-              more: "Off, ⌘S hides the column and the page takes the whole window.",
+              more: "Off, ⌘S hides the column and the page takes the whole window. On, the pointer pushed against the window's edge opens the icons with their titles over the page, unless Only ⌘S brings the folded column back is on.",
               keys: ["sidebar.foldIcons"], words: ["collapse", "collapsed", "compact", "narrow", "hide sidebar", "icons only", "favicons"], advanced: true, within: "window.column"),
         .init(id: "sidebar.foldStays", group: "window", icon: "hand.raised",
               title: "Only ⌘S brings the folded column back", detail: "The pointer at the window's edge leaves a column folded with ⌘S folded",
@@ -340,7 +351,7 @@ enum SettingsIndex {
         .init(id: "sidebar.narrowIcons", group: "tablook", icon: "rectangle.leftthird.inset.filled",
               title: "Narrow to icons", detail: "Make the sidebar narrow and it turns into a strip of site icons",
               more: "The strip keeps the space's colour and shows letters or icons as the tabs do. Back, forward and reload stay on their keys. Pull its edge back out, or press ⌘S, for titles again.",
-              keys: ["sidebar.narrowIcons"], words: ["collapse", "collapsed", "compact", "narrow", "thin", "strip", "icons only", "auto"], kind: .note, findOnly: true),
+              keys: ["sidebar.narrowIcons"], words: ["collapse", "collapsed", "compact", "narrow", "thin", "strip", "icons only", "auto"], advanced: true, within: "window.column"),
         .init(id: "sidebar.player", group: "tablook", icon: "play.circle",
               title: "What's playing in other tabs", detail: "At the foot of the sidebar, to pause it, play it again or go to it",
               more: "A tab playing sound while you're on another one shows above the sidebar's foot.",
@@ -399,6 +410,14 @@ enum SettingsIndex {
         .init(id: "tabs.privateWindow", group: "newtabs", icon: "macwindow",
               title: "Open private tabs in a separate window", detail: "⇧⌘N and Open in Private Tab use one private window for each profile",
               keys: ["tabs.privateWindow"], words: ["private browsing", "incognito"], within: "tabs.newPlace"),
+        .init(id: "tabs.newPrivate", group: "newtabs", icon: "eye.slash.circle",
+              title: "New tabs are private", detail: "⌘T, the + button and ⌘N open a private tab",
+              more: "With private tabs in a separate window, they open there. Pinned tabs, the tabs brought back at launch, links from a regular tab and New Tab in Group stay as they are.",
+              keys: ["tabs.newPrivate"], words: ["private browsing", "incognito", "always private", "private mode"], within: "tabs.newPlace"),
+        .init(id: "tabs.newEveryTime", group: "newtabs", icon: "plus.square.on.square",
+              title: "⌘T always opens another tab", detail: "Even with an empty new tab open, as in Safari",
+              more: "Off, ⌘T goes to the empty new tab you already have, so no row of empty tabs builds up. Either way, a new tab you typed something in keeps it, and ⌘T opens another beside it.",
+              keys: ["tabs.newEveryTime"], words: ["cmd t", "new tab", "empty tab", "blank tab", "another tab", "safari", "reuse"], within: "tabs.newPlace"),
         .init(id: "tabs.frontBeside", group: "newtabs", icon: "arrow.turn.down.right",
               title: "Links opened in front go beside their page", detail: "A link that opens a new tab lands right after the tab it came from",
               more: "In the order you click them, as ⌘-clicks do, while you go back and forth between the page and the tabs it opened. Going to any other tab starts again right after the page.",
@@ -471,6 +490,12 @@ enum SettingsIndex {
         .init(id: "tabs.sleep.dim", group: "memory", icon: "moon",
               title: "Dim sleeping tabs", detail: "A resting tab's title and icon fade until you go to it",
               keys: ["tabs.sleep.dim"], words: ["sleep", "dim", "fade", "inactive", "suspend"], advanced: true, within: "tabs.marks"),
+        .init(id: "pins.colours", group: "memory", icon: "paintpalette",
+              title: "Pinned squares in colour", detail: "Sleeping squares don't dim; the one you're on has a border in its icon's colours",
+              more: "As in Arc: the square you're on is solid (white in a light window, dark grey in a dark one), and its border carries the icon's colours where they sit in it. A black logo gives a black border and one on a white tile a light grey; a letter, or one of Search's own pages, gets grey. The squares at the top of the column only.",
+              keys: ["pins.colours"],
+              words: ["arc", "pins", "pinned", "squares", "favorites", "favourites", "ring", "border", "outline", "colour", "color", "dim", "fade", "faded", "grey", "gray", "sleeping", "favicon"],
+              advanced: true, within: "tabs.marks"),
         .init(id: "tabs.memory", group: "memory", icon: "memorychip",
               title: "Show tab memory on hover", detail: "The memory the page's WebKit process uses, in place of the tab's title",
               more: "Rest the pointer on a tab for a second to see it, in the column, the top bar and Split View. Pages can share a process, so two tabs can show the same number. A sleeping or empty tab keeps its title.",
@@ -710,6 +735,10 @@ enum SettingsIndex {
               title: "The field in the middle of the window", detail: "⌘T's and ⌘L's field over a page, centred on the window and higher up",
               more: "As Arc and Zen place it, near where Spotlight comes: the column is dimmed with the page. Off, the field is centred on the page beside the column.",
               keys: ["field.window"], words: ["command bar", "cmd t", "cmd l", "spotlight", "centre", "center", "position", "arc", "zen"], advanced: true, within: "field.extras"),
+        .init(id: "newtab.high", group: "opening", icon: "arrow.up.to.line",
+              title: "A new tab's field higher up", detail: "On an empty tab, the field near the top of the window, not a little above the middle",
+              more: "Where the field in the middle of the window puts ⌘L's, so a picture behind new tabs keeps its middle in sight. Off, the field stands a little above the middle, as before.",
+              keys: ["newtab.high"], words: ["new tab", "empty tab", "field", "position", "higher", "top", "y axis", "theme", "background", "picture"], advanced: true, within: "field.extras"),
         .init(id: "newtab.recent", group: "opening", icon: "clock.arrow.circlepath",
               title: "Recent places in the new tab", detail: "Before you type, ⌘T's field lists the last three places you went",
               more: "From History on this Mac, leaving out pages already open, which ⌘K finds. Nothing is picked until an arrow key picks it, and a private tab lists nothing.",
@@ -823,6 +852,10 @@ enum SettingsIndex {
               title: "Backspace goes back", detail: "⌫ goes back a page and ⇧⌫ forward, as older browsers did",
               more: "Only when you aren't typing in a field or editable text, and with no other key held. Off, as in Safari: ⌘[ goes back.",
               keys: ["keys.backspaceBack"], words: ["backspace", "delete key", "back", "previous page", "go back", "history", "keyboard"], advanced: true, within: "mouse.habits"),
+        .init(id: "keys.escapeStops", group: "mouse", icon: "escape",
+              title: "Escape stops a page that is loading", detail: "As the ✕ in place of reload does, or ⌘.",
+              more: "Only once nothing else is up for Escape to put away: the address field, find, a peek or a panel go first. A page that has finished loading keeps Escape for itself.",
+              keys: ["keys.escapeStops"], words: ["escape", "esc", "stop", "stop loading", "cancel", "loading", "safari", "keyboard"], advanced: true, within: "mouse.habits"),
         .init(id: "autoscroll", group: "mouse", icon: "arrow.up.and.down.circle",
               title: "Scroll with the middle button", detail: "Click the wheel, then move the mouse to scroll, as on Windows",
               keys: ["autoscroll"], words: ["middle click", "autoscroll", "wheel"], advanced: true, within: "mouse.habits"),
@@ -1330,6 +1363,8 @@ extension SettingsIndex {
             "pins.peek": prefs.pinsPeek,
             "pins.linksNewTab": prefs.pinLinksOpenTabs,
             "keys.backspaceBack": prefs.backspaceGoesBack,
+            "keys.escapeStops": prefs.escapeStopsLoading,
+            "tabs.newEveryTime": prefs.newTabEveryTime,
             "links.peek": prefs.peekChoice.rawValue,
             "pages.120": prefs.fastPages.rawValue,
             "swipe.history": prefs.holdsHistory,
@@ -1339,6 +1374,7 @@ extension SettingsIndex {
             "arc": prefs.looksLikeArc,
             "profiles.oneWindow": prefs.profilesInOneWindow,
             "tabs.privateWindow": prefs.privateTabsInSeparateWindow,
+            "tabs.newPrivate": prefs.newTabsArePrivate,
             "tabs.mirror": prefs.mirrorsTabs,
             "sidebar.slides": prefs.slidesColumn,
             "always": [
@@ -1370,6 +1406,9 @@ extension SettingsIndex {
         case "tabs.privateWindow":
             guard let on = value as? Bool else { return false }
             prefs.privateTabsInSeparateWindow = on
+        case "tabs.newPrivate":
+            guard let on = value as? Bool else { return false }
+            prefs.newTabsArePrivate = on
         case "tabs.mirror":
             guard let on = value as? Bool else { return false }
             prefs.mirrorsTabs = on
@@ -1382,6 +1421,12 @@ extension SettingsIndex {
         case "keys.backspaceBack":
             guard let on = value as? Bool else { return false }
             prefs.backspaceGoesBack = on
+        case "keys.escapeStops":
+            guard let on = value as? Bool else { return false }
+            prefs.escapeStopsLoading = on
+        case "tabs.newEveryTime":
+            guard let on = value as? Bool else { return false }
+            prefs.newTabEveryTime = on
         case "sidebar.slides":
             guard let on = value as? Bool else { return false }
             prefs.slidesColumn = on

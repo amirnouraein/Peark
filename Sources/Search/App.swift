@@ -907,10 +907,10 @@ struct ContentView: View {
         if cards {
             // Folded away, edge to edge (see `edgeToEdge`).
             let gap = edgeToEdge ? 0 : Metrics.cardGap
-            return CGSize(width: sidebar ? sideWidth : gap,
+            return CGSize(width: sidebar ? columnRoom : gap,
                           height: rowsInCard ? gap + top : top > 0 ? top : gap)
         }
-        return CGSize(width: sidebar ? sideWidth : 0, height: band + top)
+        return CGSize(width: sidebar ? columnRoom : 0, height: band + top)
     }
 
     /// The column's width folded away: the room ⌘S gives the page before
@@ -941,7 +941,15 @@ struct ContentView: View {
     private var laidFar: CGFloat { farRoom ?? farGap }
 
     /// The column's width: the setting, or where its edge is while held.
-    private var sideWidth: CGFloat { edges.side ?? browser.prefs.columnWidth }
+    private var sideWidth: CGFloat { edges.side ?? browser.prefs.laidColumnWidth }
+
+    /// What the page leaves the column: its width, or with every space side
+    /// by side (SpacesSpread.swift), the tray's and the panels', so the page
+    /// shrinks to what is left beside them rather than lying under them.
+    private var spreads: Bool { browser.spacesSpread && sidebar && browser.showsSpaces }
+    private var columnRoom: CGFloat {
+        spreads ? SpacesSpread.width(browser.spaces.count, least: sideWidth, across: across) : sideWidth
+    }
 
     /// The page as a card on the window's ground: with the tabs down the
     /// side, the column out or folded away, the switch on, and neither the
@@ -1141,13 +1149,16 @@ struct ContentView: View {
                 HomeGrid(browser: browser)
                 // The iPhone beta, a line under the field for now (IPhoneAsk.swift).
                 IPhoneAskNewTab(browser: browser)
-                Omnibox(browser: browser, over: !(browser.active?.isBlank ?? true))
+                // Higher up on an empty tab for whoever asked (Settings ›
+                // A new tab's field higher up); over a page it stays put.
+                Omnibox(browser: browser, over: !(browser.active?.isBlank ?? true),
+                        high: browser.prefs.newTabFieldHigh && (browser.active?.isBlank ?? true))
             }
             // Centred on the page, not on the window. The column of tabs
             // is not what the field is standing over, and dimming it along
             // with the page says otherwise.
-            .padding(.leading, sidebar && !sideOnRight ? sideWidth : 0)
-            .padding(.trailing, sidebar && sideOnRight ? sideWidth : 0)
+            .padding(.leading, sidebar && !sideOnRight ? columnRoom : 0)
+            .padding(.trailing, sidebar && sideOnRight ? columnRoom : 0)
         }
     }
 
@@ -1280,16 +1291,18 @@ struct ContentView: View {
                 }
             }
             // Every space's column side by side, from the button at the
-            // column's foot (SpacesSpread.swift): over the column and the
-            // page, which still shows past the last of them.
+            // column's foot (SpacesSpread.swift): over the column, in the
+            // room the page gives up to them (columnRoom), the page beside.
             .overlay(alignment: sideOnRight ? .topTrailing : .topLeading) {
-                if browser.spacesSpread, sidebar, browser.showsSpaces {
+                if spreads {
                     // From the window's edge: the column is one of the panels
                     // while they are out, the tray in its place.
                     SpacesSpread(browser: browser, onRight: sideOnRight, least: sideWidth)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .frame(maxWidth: max(sideWidth, across - 160), alignment: sideOnRight ? .trailing : .leading)
-                        .transition(.move(edge: sideOnRight ? .trailing : .leading).combined(with: .opacity))
+                        .frame(width: columnRoom, alignment: sideOnRight ? .trailing : .leading)
+                        // Faded in and out: the panels themselves drop into
+                        // place and fan out, and go back the same way
+                        // (SpacesSpread.Phase).
+                        .transition(.opacity)
                 }
             }
             .overlay { panels }
@@ -1370,10 +1383,17 @@ struct ContentView: View {
                 browser.appLeft()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
-                if let window, (note.object as? NSWindow) === window { Browsers.becameKey(browser) }
+                if let window, (note.object as? NSWindow) === window {
+                    Browsers.becameKey(browser)
+                    browser.windowReturned()
+                }
             }
             .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)) { _ in
                 if browser.prefs.keepsWindow, browser.tabs.contains(where: \.immersed) { immersing() }
+                browser.windowReturned()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { note in
+                if let window, (note.object as? NSWindow) === window { browser.windowReturned() }
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
                 if let window, (note.object as? NSWindow) === window {
@@ -2038,7 +2058,7 @@ struct ContentView: View {
         // dismisses its permission question.
         if let popup = Browsers.browser(for: event.window), popup.isPopup {
             if popup.websitePopup, let combo = KeyCombo(event: event) {
-                if combo == ShortcutStore.shared.key(for: "file.newTab") { popup.newTab(); return true }
+                if combo == ShortcutStore.shared.key(for: "file.newTab") { popup.newTabByHand(); return true }
                 if combo == ShortcutStore.shared.key(for: "file.newPrivateTab") { popup.newShyTab(); return true }
             }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -2189,7 +2209,7 @@ struct ContentView: View {
                 browser.close(blank)
                 return true
             }
-            guard browser.editing, browser.active?.isBlank == false else { return false }
+            guard browser.editing, browser.active?.isBlank == false else { return browser.escapeStops() }
             browser.dismiss()
             return true
         }

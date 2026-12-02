@@ -203,7 +203,6 @@ enum Retired {
         .init(key: "commandbar", icon: "chevron.right.square", title: "Address bar commands", builtIn: true),
         .init(key: "newtab.recent", icon: "clock.arrow.circlepath", title: "Recent places in the new tab", builtIn: true),
         .init(key: "sidebar.player", icon: "play.circle", title: "What's playing in other tabs", builtIn: true),
-        .init(key: "sidebar.narrowIcons", icon: "rectangle.leftthird.inset.filled", title: "Narrow to icons", builtIn: true),
         .init(key: "tabs.pinCounts", icon: "app.badge", title: "Show counts on pins", builtIn: true),
         .init(key: "tabs.newAfterLast", icon: "plus.rectangle.on.rectangle", title: "Leave a new tab when the last tab closes", builtIn: true),
         .init(key: "meet.pip", icon: "person.2.crop.square.stack", title: "Google Meet's own mini window", builtIn: true),
@@ -273,7 +272,6 @@ extension Preferences {
         case "commandbar": return \.commandBar
         case "newtab.recent": return \.recentInNewTab
         case "sidebar.player": return \.showsPlayer
-        case "sidebar.narrowIcons": return \.narrowsToIcons
         case "tabs.pinCounts": return \.showsPinCounts
         case "tabs.newAfterLast": return \.newTabAfterLast
         case "meet.pip": return \.meetPiP
@@ -422,8 +420,20 @@ final class Preferences: ObservableObject {
             // Chosen anywhere but ⌘S (Settings, Set Up, What's New): that
             // is the layout now, with nothing of ⌘S's left to undo.
             if !turningByFold, sideIcons != oldValue, iconsTurnedByFold { iconsTurnedByFold = false }
+            // Turned either way, by ⌘S included, the column is what it now
+            // is: no longer opened over the page.
+            if sideIcons != oldValue, iconsOpened { iconsOpened = false }
         }
     }
+    /// ⌘S's icons-only column opened with its titles over the page by the
+    /// pointer at the window's edge, as a column folded by ⌘S comes out
+    /// (idea 1604). The page beside it stays where the icons leave it
+    /// (laidColumnWidth). Never kept.
+    @Published var iconsOpened = false
+    /// Whether the pointer at the window's edge opens the column that way:
+    /// made icons only by ⌘S (not chosen in Settings), with Only ⌘S brings
+    /// the folded column back off.
+    var edgeOpensIcons: Bool { shrinks && sideIcons && iconsTurnedByFold && !foldStaysPut }
     /// ⌘S makes the column icons only, and gives it its titles back, rather
     /// than folding it away: the tabs stay in sight (idea 620). Off unless
     /// asked for; Settings › Appearance › Tabs.
@@ -494,13 +504,16 @@ final class Preferences: ObservableObject {
     var narrowStrip: Bool { sidebar && !sideIcons && narrowsToIcons && narrowed }
     /// Whether the column is showing as icons now: down a side, and asked
     /// for, or pulled narrow enough to become the strip.
-    var iconColumn: Bool { sidebar && sideIcons || narrowStrip }
+    var iconColumn: Bool { sidebar && sideIcons && !iconsOpened || narrowStrip }
     /// The column's width as drawn: fixed with icons only, pulled by its
     /// edge otherwise (the width pulled is kept for when titles come back),
     /// and never under the line while narrowing to the strip is on.
     var columnWidth: CGFloat {
         iconColumn ? Metrics.iconColumn : narrowsToIcons ? max(Metrics.narrowLine, sideWidth) : sideWidth
     }
+    /// The column's width as the page beside it is laid out: the icons'
+    /// while they are opened over the page (iconsOpened).
+    var laidColumnWidth: CGFloat { iconsOpened ? Metrics.iconColumn : columnWidth }
     /// A tab playing sound out of sight shows at the foot of the sidebar,
     /// with its pause (see Player.swift). On unless turned off.
     @Published var showsPlayer: Bool {
@@ -767,6 +780,17 @@ final class Preferences: ObservableObject {
     /// Browsers.privateWindow). Off: in the window they were asked for in.
     @Published var privateTabsInSeparateWindow: Bool {
         didSet { store.set(privateTabsInSeparateWindow, forKey: "tabs.privateWindow") }
+    }
+    /// ⌘T, the + button and ⌘N open private tabs, as Safari's New windows
+    /// open with a private window (#1889). Off unless asked for.
+    @Published var newTabsArePrivate: Bool {
+        didSet { store.set(newTabsArePrivate, forKey: "tabs.newPrivate") }
+    }
+    /// ⌘T opens another new tab even with an empty one open, as Safari's
+    /// does, instead of going to that one (#1945; idea 1638). Off unless
+    /// asked for.
+    @Published var newTabEveryTime: Bool {
+        didSet { store.set(newTabEveryTime, forKey: "tabs.newEveryTime") }
     }
     /// Where a new tab goes in the row. Next unless asked for.
     @Published var newTabPlace: NewTabPlace {
@@ -1204,6 +1228,12 @@ final class Preferences: ObservableObject {
         }
     }
     nonisolated static let backspaceKey = "keys.backspaceBack"
+    /// Escape stops a page still loading, once nothing else of Search's is
+    /// up for it to put away, as in Safari (#1950; idea 1636). Off unless
+    /// asked for.
+    @Published var escapeStopsLoading: Bool {
+        didSet { store.set(escapeStopsLoading, forKey: "keys.escapeStops") }
+    }
     /// Pins as in Arc: a link from a pinned tab to another site opens in a
     /// peek, so the pin stays on its page (see Peek.swift), and ⌘W takes it
     /// back to the page it was pinned at. Half of "Pins keep their site"
@@ -1527,6 +1557,12 @@ final class Preferences: ObservableObject {
     @Published var pinCrossDeletes: Bool {
         didSet { store.set(pinCrossDeletes, forKey: "pins.crossDeletes") }
     }
+    /// The column's pinned squares don't dim while asleep, and the one you're
+    /// on takes `Palette.ground` with a border in its icon's colours, as in Arc
+    /// (see PinSquare). Off unless turned on.
+    @Published var pinColours: Bool {
+        didSet { store.set(pinColours, forKey: "pins.colours") }
+    }
     /// A pin's ⌘ number pressed again, on that pin, goes back to the tab
     /// you were on before it.
     /// Always on since the Settings rework (Drice, 24 Oct 2026): it only
@@ -1651,6 +1687,13 @@ final class Preferences: ObservableObject {
     @Published var fieldOnWindow: Bool {
         didSet { store.set(fieldOnWindow, forKey: "field.window") }
     }
+    /// An empty tab's field higher up the window, where The field in the
+    /// middle of the window puts ⌘L's, rather than a little above the
+    /// middle: a picture behind new tabs (Settings › Themes) keeps its
+    /// middle in sight, faces and all (#1442, idea 1003). Off unless asked for.
+    @Published var newTabFieldHigh: Bool {
+        didSet { store.set(newTabFieldHigh, forKey: "newtab.high") }
+    }
     /// The page behind ⌘T's and ⌘L's field covered whole, rather than
     /// dimmed and still showing through: for whoever finds it busy. A plain
     /// cover, nothing worked out from the page. Off unless asked for.
@@ -1753,7 +1796,7 @@ final class Preferences: ObservableObject {
         iconsTurnedByFold = store.bool(forKey: "sidebar.foldTurned")
         foldStaysPut = store.bool(forKey: "sidebar.foldStays")
         saysOpenedBehind = store.object(forKey: "fold.saysOpenedBehind") as? Bool ?? true
-        narrowsToIcons = Retired.on("sidebar.narrowIcons", store)
+        narrowsToIcons = store.object(forKey: "sidebar.narrowIcons") as? Bool ?? true
         narrowed = store.bool(forKey: "sidebar.narrowed")
         // Built in, with no switch since 27 Nov 2026; a choice made before stands (see Retired).
         showsPlayer = Retired.on("sidebar.player", store)
@@ -1819,6 +1862,8 @@ final class Preferences: ObservableObject {
         swipeBackCloses = Retired.on("tabs.swipeBackCloses", store)
         mirrorsTabs = store.bool(forKey: "tabs.mirror")
         privateTabsInSeparateWindow = store.bool(forKey: "tabs.privateWindow")
+        newTabsArePrivate = store.bool(forKey: "tabs.newPrivate")
+        newTabEveryTime = store.bool(forKey: "tabs.newEveryTime")
         newTabPlace = store.string(forKey: "tabs.newPlace").flatMap(NewTabPlace.init(rawValue:)) ?? .next
         startsFresh = store.bool(forKey: Preferences.freshKey)
         confirmsQuit = store.bool(forKey: Preferences.confirmQuitKey)
@@ -1914,6 +1959,7 @@ final class Preferences: ObservableObject {
         pinCommandOpensTab = store.bool(forKey: "pins.commandNewTab")
         pinLinksOpenTabs = store.bool(forKey: "pins.linksNewTab")
         pinCrossDeletes = store.bool(forKey: "pins.crossDeletes")
+        pinColours = store.bool(forKey: "pins.colours")
         // "Pins keep their site": built in, with no switch since 27 Nov 2026
         // (see Retired). Its two keys are read as the switch read them (see
         // Retired.chosen). Nothing is written here.
@@ -1928,6 +1974,7 @@ final class Preferences: ObservableObject {
         updateNote = store.object(forKey: Self.updateNoteKey) as? Bool ?? true
         floatingNewTab = store.bool(forKey: "newtab.floating")
         fieldOnWindow = store.bool(forKey: "field.window")
+        newTabFieldHigh = store.bool(forKey: "newtab.high")
         fieldHidesPage = Retired.off("field.hidesPage", store)
         launcher = store.bool(forKey: "launcher.on")
         launcherLittle = store.bool(forKey: "launcher.little")
@@ -1968,6 +2015,7 @@ final class Preferences: ObservableObject {
         splitsSideBySide = store.bool(forKey: "tabs.splitRow")
         splitControls = store.bool(forKey: "split.controls")
         backspaceGoesBack = store.bool(forKey: Preferences.backspaceKey)
+        escapeStopsLoading = store.bool(forKey: "keys.escapeStops")
         pinsPeek = keepsSite
         readsTwins = Retired.off("reader.twins", store)
         // Built in, with no switch since 27 Nov 2026; a choice made before stands (see Retired).
@@ -2125,7 +2173,7 @@ final class Preferences: ObservableObject {
         take(\.iconsTurnedByFold, foldTurned)
         take(\.foldsToIcons, store.bool(forKey: "sidebar.foldIcons"))
         take(\.foldStaysPut, store.bool(forKey: "sidebar.foldStays"))
-        take(\.narrowsToIcons, Retired.on("sidebar.narrowIcons", store))
+        take(\.narrowsToIcons, store.object(forKey: "sidebar.narrowIcons") as? Bool ?? true)
         take(\.narrowed, store.bool(forKey: "sidebar.narrowed"))
         take(\.sideWidth, "sidebar.width", (store.object(forKey: "sidebar.width") as? Double).map { CGFloat($0) }
             .flatMap { (Metrics.sideMin...Metrics.sideMax).contains($0) ? $0 : nil }, or: Metrics.side)
