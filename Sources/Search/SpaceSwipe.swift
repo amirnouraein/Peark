@@ -84,7 +84,7 @@ final class SpaceSwipe {
         self.browser = browser
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            MainActor.assumeIsolated { SpaceSwipe.shared.takes(event) } ? nil : event
+            MainActor.assumeIsolated { SpaceSwipe.shared.turnsRun(event) || SpaceSwipe.shared.takes(event) } ? nil : event
         }
         buttons = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .swipe]) { event in
             MainActor.assumeIsolated { SpaceSwipe.shared.pressed(event) } ? nil : event
@@ -121,11 +121,33 @@ final class SpaceSwipe {
     /// that kind over the tabs is taken the same way, whoever sends it.
     private func pressed(_ event: NSEvent) -> Bool {
         switch event.type {
-        case .otherMouseDown where event.buttonNumber == 3: return go(-1, event)
-        case .otherMouseDown where event.buttonNumber == 4: return go(1, event)
-        case .swipe where event.deltaX != 0: return swiped(event.deltaX, event)
+        case .otherMouseDown where event.buttonNumber == 3:
+            return go(-1, event) || Self.ownPageStep(Browsers.browser(for: window(of: event)), back: true)
+        case .otherMouseDown where event.buttonNumber == 4:
+            return go(1, event) || Self.ownPageStep(Browsers.browser(for: window(of: event)), back: false)
+        case .swipe where event.deltaX != 0:
+            return swiped(event.deltaX, event) || Self.ownPageStep(Browsers.browser(for: window(of: event)), back: event.deltaX > 0)
         default: return false
         }
+    }
+
+    /// The mouse's back and forward buttons (or Logi Options+'s swipe for
+    /// them) away from the tabs, on one of Search's own pages, Settings,
+    /// History and the rest: Back and Forward between them, as the arrows
+    /// by reload go. Those pages have no PageView to take the buttons, so
+    /// they went nowhere. Not with the page in a pair or under a peek,
+    /// where the pointer may be over the other page. True when it stepped.
+    static func ownPageStep(_ browser: Browser?, back: Bool) -> Bool {
+        guard let browser, !browser.peekInFront, let tab = browser.active, tab.page != nil,
+              browser.split(for: tab) == nil else { return false }
+        if back {
+            guard tab.canGoBack else { return false }
+            browser.back()
+        } else {
+            guard tab.canGoForward else { return false }
+            browser.forward()
+        }
+        return true
     }
 
     /// A swipe between pages. The same stroke over the tabs, sent again as
@@ -149,6 +171,7 @@ final class SpaceSwipe {
     /// One space on (1) or back (-1), from a button or a swipe over the tabs.
     private func go(_ step: Int, _ event: NSEvent) -> Bool {
         guard let browser = Browsers.browser(for: window(of: event)), !browser.isPopup, browser.showsSpaces,
+              !browser.spacesSpread,
               !browser.folded || browser.peeking, overTabs(event, in: browser), !overEditing(event) else { return false }
         self.browser = browser
         let here = shown(browser)
@@ -190,24 +213,88 @@ final class SpaceSwipe {
     /// fingers went, and that profile's window takes this one's place, its
     /// rows coming in from the other side (see OneWindow.swift).
     private func leave(_ browser: Browser, for space: UUID, step: Int) {
+        // The switch under a picture still to come (ColumnCarry.afterTurn).
+        guard ColumnCarry.pending == nil else { return }
         let width = SpaceSwipe.page(browser)
         land(browser)
         browser.spaceStep = step
         resting = Date().addingTimeInterval(SpaceSwipe.rest)
         lastStep = step
-        carry(browser, to: CGFloat(-step) * width) {
-            var still = Transaction()
-            still.disablesAnimations = true
-            withTransaction(still) {
-                browser.switchSpace(to: space)
-                browser.spaceSwipe = 0
-            }
+        let arrived = {
+            SpaceSwipe.switchProfile(browser, to: space, arriving: step)
             guard let next = Browsers.front, next !== browser, next.spaceID == space else { return }
             self.browser = next
-            next.spaceStep = step
-            guard !Motion.reduced else { return }
-            next.spaceSwipe = CGFloat(step) * width
-            SwipeGlide.start(next, to: 0)
+        }
+        // In full screen the column slides out on Core Animation, through
+        // the switch's long turn; the switch a turn later, once it is on screen.
+        if ColumnCarry.start(browser, step: step, speed: letGoSpeed) {
+            ColumnCarry.afterTurn(browser, arrived)
+            return
+        }
+        carry(browser, to: CGFloat(-step) * width, then: arrived)
+    }
+
+    /// `browser` gone to another profile's space `space`, its rows `step`'s
+    /// way, with no animation: the rows leaving back in place, unless they
+    /// stay out (rowsStayOut).
+    static func switchProfile(_ browser: Browser, to space: UUID, arriving step: Int) {
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) {
+            let window = browser.window
+            browser.switchSpace(to: space, arriving: step)
+            let revealing = window.flatMap(Browsers.slot(of:))?.revealing == true
+            if !rowsStayOut(tucked: browser.tucked, revealing: revealing) { browser.spaceSwipe = 0 }
+        }
+    }
+
+    /// A trade in full screen (Browsers.rehost) left the leaving view showing
+    /// over the coming one: its rows stay out until that view is hidden or
+    /// moved, which puts them back. Back in place while it shows, they came
+    /// in again for a frame or two.
+    static func rowsStayOut(tucked: Bool, revealing: Bool) -> Bool { tucked && revealing }
+
+    /// Where the rows leaving wait out of sight under ColumnCarry's picture:
+    /// four pages on, the way the step sends them, where the map parks a page
+    /// (SwipeShift) — and past every space's page, so none comes in place
+    /// from a space in the middle (⌃1–⌃9 from there).
+    static func parked(_ browser: Browser, step: Int) -> CGFloat {
+        -CGFloat(step) * CGFloat(max(4, browser.spaces.count + 1)) * page(browser)
+    }
+
+    /// Another profile's window about to come in place of this one (leave,
+    /// and ⌃1–⌃9 or the menu through Browser.goToSpace; Browsers.join): its
+    /// rows a page over, on the side `step` says, before it is on screen.
+    /// With Reduce Motion they stay where they are.
+    static func ready(_ next: Browser, step: Int) {
+        next.spaceStep = step
+        guard !Motion.reduced else { return }
+        next.spaceSwipe = CGFloat(step) * page(next) * profileGap
+    }
+
+    /// How far another profile's rows come from, a page's worth: further
+    /// than the next space's of the same profile (the rows leaving go a
+    /// whole page first), never so far as to seem another place. From a
+    /// whole page, with the whole page out before it, a profile seemed far
+    /// off.
+    static let profileGap: CGFloat = 0.4
+
+    /// Its window come: the rows glide in from there, as a space's of the
+    /// same profile do.
+    static func arrive(_ next: Browser) {
+        guard next.spaceSwipe != 0 else { return }
+        let slot = next.window.flatMap(Browsers.slot(of:))
+        // Once the window's first frame with it is drawn: the glide's first
+        // steps came after that frame's long work, and stood still through it.
+        NextFrame.after(next.window?.contentView) {
+            slot?.revealComing()
+            // Switched away again meanwhile: nothing to glide.
+            guard !next.tucked else {
+                next.spaceSwipe = 0
+                return
+            }
+            // Then the view left in its window goes (Browsers.rehost).
+            SwipeGlide.start(next, to: 0) { slot?.endMove() }
         }
     }
 
@@ -392,6 +479,49 @@ final class SpaceSwipe {
         return point.y > window.frame.height - Metrics.strip
     }
 
+    /// A mouse's wheel up or down over the run of tabs across the top, when
+    /// it holds more than it shows: given to the run's scroll view sideways
+    /// (WheelSteps.sideways, idea 1702). True when it was.
+    func turnsRun(_ event: NSEvent) -> Bool {
+        guard let window = window(of: event), let over = Browsers.browser(for: window) else { return false }
+        let point = point(of: event)
+        let run = over.topRun
+        // The run's frame is SwiftUI's, from the window's top left.
+        let flipped = CGPoint(x: point.x, y: window.frame.height - point.y)
+        guard WheelSteps.sideways(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY,
+                                  precise: event.hasPreciseScrollingDeltas, phase: event.phase,
+                                  momentum: event.momentumPhase, sidebar: over.prefs.sidebar,
+                                  overflowing: run.overflowing, overRun: run.frame.contains(flipped)),
+              let content = window.contentView,
+              let scroller = Self.scrollView(at: content.convert(point, from: nil), in: content) else { return false }
+        Self.shift(scroller, by: WheelSteps.runShift(dy: event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas))
+        return true
+    }
+
+    /// Moves a scroll view's content sideways `by` points, within its ends.
+    static func shift(_ scroller: NSScrollView, by: CGFloat) {
+        guard let document = scroller.documentView else { return }
+        let clip = scroller.contentView
+        var origin = clip.bounds.origin
+        origin.x = WheelSteps.runOrigin(at: origin.x, by: by, content: document.frame.width, shown: clip.bounds.width)
+        guard origin.x != clip.bounds.origin.x else { return }
+        clip.scroll(to: origin)
+        scroller.reflectScrolledClipView(clip)
+    }
+
+    /// The scroll view that goes sideways under a point of `content`.
+    static func scrollView(at point: NSPoint, in content: NSView) -> NSScrollView? {
+        var view = content.hitTest(point)
+        while let at = view {
+            if let scroller = at as? NSScrollView,
+               let document = scroller.documentView, document.frame.width > scroller.contentView.bounds.width + 0.5 {
+                return scroller
+            }
+            view = at.superview
+        }
+        return nil
+    }
+
     /// Over the field being typed in, the address in the column or a tab's
     /// name: a long one is moved along with two fingers, sideways as a space
     /// is gone to, so it keeps them. The window's field editor tells which
@@ -423,6 +553,12 @@ final class SpaceSwipe {
             browser = over
         }
         guard let browser, browser.showsSpaces, !browser.folded || browser.peeking else { return false }
+        // With every space side by side the column is under the panels: a
+        // stroke there scrolls them, and brings no space (SpacesSpread).
+        if browser.spacesSpread, wheeled || event.phase == .began {
+            if event.phase == .began { tracking = false }
+            return false
+        }
         // A mouse wheel over the tabs: a notch along the spaces' axis — up or down
         // in the bar, sideways in the column — brings one space. In the column
         // only a notch more sideways than up or down: scrolling the tabs is
@@ -1099,5 +1235,46 @@ final class SwipeGlide: NSObject {
         end()
         if Self.current === self { Self.current = nil }
         finish()
+    }
+}
+
+/// Something to do once a view's window draws at its own pace again: two
+/// frames in a row a frame apart, the long one after a switch behind them —
+/// or a quarter of a second on if none come (a window not drawn, the
+/// bench's). On the first frame alone, the switch's long frame sometimes
+/// still came after it, and a glide begun there stood still through it.
+@MainActor
+private final class NextFrame: NSObject {
+    private static var waiting: [NextFrame] = []
+    private var then: (() -> Void)?
+    private var link: CADisplayLink?
+    private var last: CFTimeInterval?
+
+    static func after(_ view: NSView?, then: @escaping () -> Void) {
+        let wait = NextFrame()
+        wait.then = then
+        waiting.append(wait)
+        if let link = view?.displayLink(target: wait, selector: #selector(tick)) {
+            link.add(to: .main, forMode: .common)
+            wait.link = link
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak wait] in wait?.done() }
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let now = CACurrentMediaTime()
+        let frame = max(link.targetTimestamp - link.timestamp, 1.0 / 120)
+        defer { last = now }
+        guard let last, now - last <= frame * 1.5 else { return }
+        done()
+    }
+
+    private func done() {
+        link?.invalidate()
+        link = nil
+        let run = then
+        then = nil
+        NextFrame.waiting.removeAll { $0 === self }
+        run?()
     }
 }

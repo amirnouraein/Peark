@@ -37,6 +37,10 @@ struct SideBar: View {
     /// StateObject, each frame the glass moved (every frame of a scroll)
     /// drew the whole column again, every space's page of the map with it.
     @State private var lens = LensMotion()
+    /// The same for the live pinned square, whose glass is held to the
+    /// pins' grid: the rows' room is clipped under it, so the rows' lens
+    /// would never see the square's mark.
+    @State private var pinLens = LensMotion()
 
     @State private var landing = false
     /// The width the column had when the edge was picked up.
@@ -121,8 +125,8 @@ struct SideBar: View {
         CGFloat(SideFoot.doors(prefs, browser.fetches, hanging: browser.downloadsHanging, spaces: SpaceButtons.count(for: browser), dot: browser.showsSpaces)) * 28 + 8
     }
     /// With icons only, the band the stacked lights take: gone in full
-    /// screen, with them.
-    private var lightsBand: CGFloat { browser.fullScreen ? 8 : Metrics.iconLights }
+    /// screen, with them, unless Search draws them there (idea 1679).
+    private var lightsBand: CGFloat { browser.lightsAway ? 8 : Metrics.iconLights }
     /// What sits above the pins: the lights' band, and with icons only the
     /// three doors under it.
     private var top: CGFloat {
@@ -133,23 +137,24 @@ struct SideBar: View {
     private var innerEdge: Alignment { onRight ? .leading : .trailing }
 
     /// The window's buttons' corner: gone in full screen, where macOS takes
-    /// them away, and back, forward and reload move up to the edge (idea 184).
+    /// them away, and back, forward and reload move up to the edge (idea 184);
+    /// kept for Search's own there when Settings asks (idea 1679).
     private var lights: CGFloat {
-        SideBar.lights(width, fullScreen: browser.fullScreen, fold: fold, prefs: prefs)
+        SideBar.lights(width, lightsAway: browser.lightsAway, fold: fold, prefs: prefs)
     }
     /// The fold door, where it fits (SideBar.folds).
-    private var fold: Bool { SideBar.folds(prefs, width: width, fullScreen: browser.fullScreen) }
+    private var fold: Bool { SideBar.folds(prefs, width: width, lightsAway: browser.lightsAway) }
 
     /// What is left of the lights' row right of back, forward and reload.
-    private var beyondHelm: CGFloat { SideBar.beyondHelm(width, fullScreen: browser.fullScreen, fold: fold, prefs: prefs) }
+    private var beyondHelm: CGFloat { SideBar.beyondHelm(width, lightsAway: browser.lightsAway, fold: fold, prefs: prefs) }
     /// The room right of the helm at the width let go at, for the doors up
     /// there: how many pinned extensions show, not changing under the pointer.
     private var upRoom: CGFloat {
-        max(SideBar.beyondHelm(prefs.columnWidth, fullScreen: browser.fullScreen,
-                               fold: SideBar.folds(prefs, width: prefs.columnWidth, fullScreen: browser.fullScreen), prefs: prefs), SideFoot.keptWidth(prefs, spaces: SpaceButtons.count(for: browser), dot: browser.showsSpaces))
+        max(SideBar.beyondHelm(prefs.columnWidth, lightsAway: browser.lightsAway,
+                               fold: SideBar.folds(prefs, width: prefs.columnWidth, lightsAway: browser.lightsAway), prefs: prefs), SideFoot.keptWidth(prefs, spaces: SpaceButtons.count(for: browser), dot: browser.showsSpaces))
     }
     private var doorsUp: Bool {
-        SideBar.doorsUp(prefs, width: width, fullScreen: browser.fullScreen, spaces: SpaceButtons.count(for: browser), dot: browser.showsSpaces)
+        SideBar.doorsUp(prefs, width: width, lightsAway: browser.lightsAway, spaces: SpaceButtons.count(for: browser), dot: browser.showsSpaces)
     }
     /// Where the doors are: up in the lights' row or down at the foot. Not
     /// doorsUp itself: while the edge is held, the doors up there stay up as
@@ -196,22 +201,22 @@ struct SideBar: View {
     }
 
     /// `prefs`: back, forward and reload as Settings leaves them (idea 815).
-    @MainActor static func beyondHelm(_ width: CGFloat, fullScreen: Bool, fold: Bool = false, prefs: Preferences) -> CGFloat {
-        width - 20 - lights(width, fullScreen: fullScreen, fold: fold, prefs: prefs) - foldDoor(fold) - Metrics.helm(prefs)
+    @MainActor static func beyondHelm(_ width: CGFloat, lightsAway: Bool, fold: Bool = false, prefs: Preferences) -> CGFloat {
+        width - 20 - lights(width, lightsAway: lightsAway, fold: fold, prefs: prefs) - foldDoor(fold) - Metrics.helm(prefs)
     }
     /// The room left of the fold door, or of back, forward and reload, for
     /// the window's buttons: what the row has after the doors, up to
     /// sideLights. Not counting the fold door, it ran 30 points past the
     /// column's end once narrowed, and the column, centred, slid its rows
     /// off the left and the door under the zoom button (idea 1010).
-    @MainActor static func lights(_ width: CGFloat, fullScreen: Bool, fold: Bool, prefs: Preferences) -> CGFloat {
-        fullScreen ? 0 : max(0, min(Metrics.sideLights, width - 20 - Metrics.helmDoors(prefs) - foldDoor(fold)))
+    @MainActor static func lights(_ width: CGFloat, lightsAway: Bool, fold: Bool, prefs: Preferences) -> CGFloat {
+        lightsAway ? 0 : max(0, min(Metrics.sideLights, width - 20 - Metrics.helmDoors(prefs) - foldDoor(fold)))
     }
     /// The fold door, when asked for, only where it fits clear of the zoom
     /// button (Metrics.sideLightsLeast): narrower, it goes, as Safari's does,
     /// and ⌘S and the column's menu still fold the column.
-    @MainActor static func folds(_ prefs: Preferences, width: CGFloat, fullScreen: Bool) -> Bool {
-        prefs.foldButton && (fullScreen || width - 20 - Metrics.helmDoors(prefs) - foldDoor(true) >= Metrics.sideLightsLeast)
+    @MainActor static func folds(_ prefs: Preferences, width: CGFloat, lightsAway: Bool) -> Bool {
+        prefs.foldButton && (lightsAway || width - 20 - Metrics.helmDoors(prefs) - foldDoor(true) >= Metrics.sideLightsLeast)
     }
     /// The door that folds the column away, between the lights and back
     /// (FoldDoor), when it is asked for: one door and the air after it.
@@ -220,9 +225,9 @@ struct SideBar: View {
     /// with titles, and only where the doors that always show fit there —
     /// downloads counted whether running or not, so a download starting
     /// doesn't send them all back down.
-    @MainActor static func doorsUp(_ prefs: Preferences, width: CGFloat, fullScreen: Bool, spaces: Int = 0, dot: Bool = true) -> Bool {
+    @MainActor static func doorsUp(_ prefs: Preferences, width: CGFloat, lightsAway: Bool, spaces: Int = 0, dot: Bool = true) -> Bool {
         prefs.doorsUp && prefs.sidebar && !prefs.iconColumn
-            && beyondHelm(width, fullScreen: fullScreen, fold: folds(prefs, width: width, fullScreen: fullScreen), prefs: prefs)
+            && beyondHelm(width, lightsAway: lightsAway, fold: folds(prefs, width: width, lightsAway: lightsAway), prefs: prefs)
                 >= SideFoot.keptWidth(prefs, spaces: spaces, dot: dot)
     }
 
@@ -241,13 +246,17 @@ struct SideBar: View {
             // is dragged by it and a double-click fills the screen with it,
             // everywhere but over the three doors, which take their own
             // clicks. The lights are the title bar's own and answer first.
+            // In full screen, with Settings asking, the buttons themselves
+            // are Search's, laid over the band (FullScreenLights, idea 1679).
             if icons {
                 DragStrip(menu: columnMenu)
                     .frame(height: lightsBand)
+                    .overlay { if browser.ownLights { FullScreenLights(vertical: true) } }
             } else {
                 HStack(spacing: 0) {
                     DragStrip(menu: columnMenu)
                         .frame(width: 10 + lights)
+                        .overlay { if browser.ownLights { FullScreenLights(vertical: false) } }
                     // Back, forward and reload's, as tall as they are: above
                     // and below them the band is still title bar.
                     DragStrip(reserved: SideBar.foldDoor(fold) + Metrics.helm(prefs), band: 30, menu: columnMenu)
@@ -321,6 +330,7 @@ struct SideBar: View {
                 // the one on screen and the next one together, the next one
                 // coming in as this one goes, with nothing between them.
                 pages
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { [browser] in browser.columnRows = $0 }
 
                 Spacer(minLength: 0)
             }
@@ -439,6 +449,11 @@ struct SideBar: View {
         .background {
             let overHome = browser.homeBehindChrome && !browser.folded
             ZStack {
+                // The arrow is the column's own while it lies over a page
+                // (see CursorGround): the page's I-beam last set stayed on it
+                // until a click.
+                CursorGround()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // On glass the window's ground shows through (Glass.swift).
                 if browser.columnGlass {
                     GlassGround(prefs: prefs, look: browser.wash, frosted: true)
@@ -641,7 +656,7 @@ struct SideBar: View {
     private func mapRow(_ space: UUID) -> Parked {
         space == browser.spaceID
             ? Parked(tabs: browser.tabs, active: browser.activeID, splits: browser.splits, groups: browser.tabGroups)
-            : browser.parked[space] ?? Parked(tabs: [], active: nil)
+            : browser.arrivingRow(space)
     }
 
     private func mapPage(_ space: UUID, row: Parked, held: SwipeHeld) -> some View {
@@ -1284,6 +1299,7 @@ struct SideBar: View {
             }
         } }
         .coordinateSpace(name: "pins")
+        .liveLens(browser, motion: pinLens)
         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("column")) }) { [frames] in frames.grid = $0 }
     }
 
@@ -1770,7 +1786,7 @@ struct SideBar: View {
             .modifier(Carried(index: index, steps: looseSteps, vertical: true,
                               space: "rows", onDropTab: { source, point in drop(source, at: point) },
                               groupDestination: { source, point in destination(source, at: point) },
-                              outside: { browser.dragOut(tab) }, browser: browser, tab: tab,
+                              outside: { lifted in browser.dragOut(tab, at: TabDrag.shared.pointer(in: browser), tearing: lifted) }, browser: browser, tab: tab,
                               cross: { cross(tab, $0, from: .rows) },
                               land: { land(tab, $0) }, faded: crossing?.tab == tab.id, place: place) {
                 if prefs.usesTabGroups {
@@ -1835,7 +1851,7 @@ struct SideBar: View {
                     .modifier(Carried(index: index, steps: memberSteps, vertical: true,
                                       space: "rows", onDropTab: { source, point in drop(source, at: point) },
                                       groupDestination: { source, point in destination(source, at: point) },
-                                      outside: { browser.dragOut(tab) }, browser: browser, tab: tab,
+                                      outside: { lifted in browser.dragOut(tab, at: TabDrag.shared.pointer(in: browser), tearing: lifted) }, browser: browser, tab: tab,
                                       cross: { cross(tab, $0, from: .rows) },
                                       land: { land(tab, $0) }, faded: crossing?.tab == tab.id,
                                       reportsGroup: false) {
@@ -2229,7 +2245,7 @@ struct LiveMatch: ViewModifier {
     let space: Namespace.ID
     /// The live tab, for the pane of Liquid Glass laid under it instead
     /// (LiquidTab.swift): its ground says where it is. Nil where the grey
-    /// stays, as on a pinned square.
+    /// stays, as on a pinned square in colour.
     let tab: AnyHashable?
 
     init(id: String, in space: Namespace.ID, tab: AnyHashable? = nil) {
@@ -2341,6 +2357,7 @@ private struct PinSquare: View, Equatable {
     /// Drawn in the map of every space's rows, not the column (see SideRow's
     /// editing): its letter is never changed there.
     @Environment(\.inSpaceMap) private var inMap
+    @Environment(\.liquidTabs) private var liquid
     let browser: Browser
     @ObservedObject var prefs: Preferences
     @ObservedObject var tab: Tab
@@ -2396,6 +2413,10 @@ private struct PinSquare: View, Equatable {
     /// ground, as in Arc, so its icon and border stand out.
     private var liveGround: Color { colours ? Palette.ground : greys.pinLive }
 
+    /// Under a pane of Liquid Glass the live square leaves its grey out;
+    /// in colour it keeps its own ground and border (LiquidTab.glassOnPin).
+    private var glass: Bool { LiquidTab.glassOnPin(liquid: liquid, pins: prefs.liquidPins, colours: colours) }
+
     /// The square's grey, as `background` paints it: the unread badge's ring.
     private var squareGround: Color {
         live ? liveGround : selected ? greys.wash : hovering ? greys.tileHover : greys.tile
@@ -2444,7 +2465,7 @@ private struct PinSquare: View, Equatable {
                     // row is darker than the white it sits on (Drice: the live
                     // pin barely showed among the others).
                     RoundedRectangle(cornerRadius: scale * 9 / 34, style: .continuous)
-                        .fill(liveGround)
+                        .fill(glass ? Color.clear : liveGround)
                         // The border under Increase contrast's edge, which marks the live square.
                         .overlay {
                             if colours {
@@ -2452,8 +2473,8 @@ private struct PinSquare: View, Equatable {
                                           scale: scale, hovering: hovering)
                             }
                         }
-                        .overlay { LiveContrastEdge(radius: scale * 9 / 34) }
-                        .modifier(LiveMatch(id: LivePill.id(browser), in: pill))
+                        .overlay { if !glass { LiveContrastEdge(radius: scale * 9 / 34) } }
+                        .modifier(LiveMatch(id: LivePill.id(browser), in: pill, tab: glass ? tab.id : nil))
                 } else {
                     RoundedRectangle(cornerRadius: scale * 9 / 34, style: .continuous)
                         .fill(selected ? greys.wash :
@@ -2474,6 +2495,9 @@ private struct PinSquare: View, Equatable {
             if let page = peek {
                 PeekBadge(page: page, size: scale * 16 / 34)
                     .offset(x: scale * 4 / 34, y: -scale * 4 / 34)
+            } else {
+                // The camera or the microphone live (CaptureSign.swift).
+                CaptureDot(tab: tab)
             }
         }
         .animation(Motion.quick, value: peek?.id)
@@ -2666,6 +2690,22 @@ private struct SideRow: View, Equatable {
                             // A pinned row away from its page: the icon takes
                             // it back (PinIconHome).
                             .modifier(PinIconHome(browser: browser, tab: tab, enabled: interactive))
+                        // Away from its page, with Settings › Spaces & Pins › A
+                        // slash on a pinned row away from its page: a slash
+                        // between the icon, which is the way back, and where
+                        // the pin is now, as in Arc.
+                        if prefs.pinSlash, PinIconHome.wandered(tab) {
+                            Text("/")
+                                .font(.system(size: prefs.sideTitle + 3, weight: .bold))
+                                .foregroundStyle(colour.opacity(0.4))
+                                .fixedSize()
+                                // A point nearer the title: its first
+                                // letter brings a margin of its own, and
+                                // the slash leans away from it at the foot,
+                                // so even spacing read as wider on the right.
+                                .padding(.trailing, -1)
+                                .accessibilityHidden(true)
+                        }
                     }
                     if tab.bench, !tab.agent {
                         // A script's tab, not yours.
@@ -2686,6 +2726,9 @@ private struct SideRow: View, Equatable {
                             .foregroundStyle(colour.opacity(0.8))
                             .help("Recording")
                     }
+                    // The camera and the microphone the page has, each to
+                    // pause (CaptureSign.swift).
+                    CaptureSign(tab: tab, colour: colour)
                     // A window the page asked for was refused (BlockedPopups).
                     PopupSign(browser: browser, tab: tab, colour: colour)
                     // The page is translated (Translate.swift).
@@ -2808,8 +2851,9 @@ private struct SideRow: View, Equatable {
         .tabMemoryTitle(tab, enabled: prefs.showsTabMemory && interactive && !editing,
                         hovering: hovering, memory: $memory)
         .onHover(perform: hover)
-        // A pinned row's glance, as a square's (PinPreview.swift, #1834).
-        .modifier(SiteCardPanel.Square(id: tab.id, on: interactive && tab.pin != nil, row: true))
+        // A pinned row's glance, as a square's (PinPreview.swift, #1834), and
+        // any row's with Preview every tab on hover on (#2057).
+        .modifier(SiteCardPanel.Square(id: tab.id, on: interactive && (tab.pin != nil || prefs.tabPreviews), row: true))
         .onAppear { if interactive { Bench.rowAppeared(tab.id, hover: hover) } }
         .onDisappear { if interactive { Bench.rowDisappeared(tab.id) } }
         // Another space's tab come into this row (Browser.rowKey).
@@ -2834,7 +2878,7 @@ private struct SideRow: View, Equatable {
 
     private func hover(_ over: Bool) {
         hovering = over
-        if interactive, tab.pin != nil, !editing { PinPreview.hover(over, tab: tab, in: browser) }
+        if interactive, !editing, tab.pin != nil || prefs.tabPreviews { PinPreview.hover(over, tab: tab, in: browser) }
     }
 
     @ViewBuilder

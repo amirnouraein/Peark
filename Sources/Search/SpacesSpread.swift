@@ -27,13 +27,57 @@ struct SpreadDoor: View {
     }
 }
 
+/// What the room beside the tray shows: every space's panel, or one of
+/// Search's own pages, alone, in a single panel where theirs were.
+enum SpreadPlace: Equatable {
+    case spaces, bookmarks, downloads, settings, history, archive
+
+    /// The least the page's panel is drawn: Settings can't be narrower than
+    /// about 540 points (InternalPageView), the lists read well from 420.
+    var least: CGFloat {
+        switch self {
+        case .spaces: return 0
+        case .bookmarks: return 460
+        case .downloads: return 420
+        case .settings: return 600
+        case .history: return 480
+        case .archive: return 460
+        }
+    }
+}
+
 extension Browser {
+    /// One of the tray's places beside it: the spaces, or a page of
+    /// Search's own in their room.
+    func showInSpread(_ place: SpreadPlace) {
+        guard spreadShows != place else { return }
+        // History comes up on its list, not its clearing controls, as a
+        // History tab opening afresh does (Browser.show).
+        if place == .history { recallMode = .history }
+        withAnimation(Motion.glide) { spreadShows = place }
+    }
+
+    /// Settings, Bookmarks, Downloads, History or Archived Tabs asked for (the menus, their keys,
+    /// the buttons) while the spaces are out: shown beside the tray rather
+    /// than in a tab behind them. False when they aren't out.
+    func takenBySpread(_ place: SpreadPlace) -> Bool {
+        guard prefs.spreadPages, spacesSpread, !spreadClosing else { return false }
+        showInSpread(place)
+        return true
+    }
+
+    /// The page put away while it is beside the tray: the spaces back.
+    func leaveSpread(_ place: SpreadPlace) {
+        if spacesSpread, spreadShows == place { showInSpread(.spaces) }
+    }
+
     /// The button at the foot, Escape, and the tray's own button. Out, the
     /// panels drop into place and fan out (SpacesSpread.Phase); put away,
     /// the same backwards. Pressed again while they go, they come back.
     func toggleSpacesSpread() {
         if !spacesSpread {
             spreadClosing = false
+            spreadShows = .spaces
             withAnimation(Motion.glide) { spacesSpread = true }
         } else if spreadClosing {
             spreadClosing = false
@@ -57,6 +101,7 @@ extension Browser {
     func finishClosingSpread() {
         withAnimation(Motion.glide) { spacesSpread = false }
         spreadClosing = false
+        spreadShows = .spaces
     }
 
     /// Tab `id` of space `space` in front, and the spaces put away. Its
@@ -67,6 +112,16 @@ extension Browser {
         if space != spaceID { switchSpace(to: space) }
         guard let tab = tabs.first(where: { $0.id == id }) else { return }
         select(tab, floatPrevious: false)
+    }
+
+    /// A space's tabs as its panel shows them: the column's own for the
+    /// space on screen; for any other, as it will come in (arrivingRow), so
+    /// with the same tab used across spaces a pin every space shows is the
+    /// page that is open, and a click on it names the tab the space brings.
+    func spreadRow(_ space: UUID) -> Parked {
+        space == spaceID
+            ? Parked(tabs: tabs, active: activeID, splits: splits, groups: tabGroups)
+            : arrivingRow(space)
     }
 
     /// Space `id` to where space `target` is, in the panels: within its own
@@ -278,9 +333,15 @@ struct SpacesSpread: View {
     @State private var overGroup: UUID?
     /// Where the panels are in coming out or going away (Phase).
     @State private var phase: Phase = .hidden
+    /// How far the panels run past the room's two edges, as they scroll.
+    @State private var hidden = Hidden()
     var onRight = false
     /// At least the column's width, so none of it shows past the panels.
     var least: CGFloat = 0
+    /// The page's card beside them: its corners, and how far its top and
+    /// foot are from the window's, so the panel at the far edge runs on
+    /// under its rounded corners rather than stopping square (PeekMask).
+    var page = PageCard()
 
     static let panelWidth: CGFloat = 200
     static let gap: CGFloat = 10
@@ -313,28 +374,53 @@ struct SpacesSpread: View {
     /// The page kept beside them however many spaces there are: past it,
     /// the panels scroll.
     static let pageLeast: CGFloat = 320
+    /// The share of the window the page keeps beside them, at the least:
+    /// on a small screen with many spaces, the panels scroll rather than
+    /// squeeze the page out.
+    static let pageShare: CGFloat = 0.5
 
     /// How wide the tray and the panels are drawn, in a window `across`
     /// wide: what the page gives up to them while they are out
     /// (ContentView.columnRoom), and so shrinks to fit beside them.
-    static func width(_ count: Int, least: CGFloat, across: CGFloat) -> CGFloat {
-        let whole = SpreadTray.width + CGFloat(count) * (panelWidth + gap)
-        let most = across > 0 ? across - pageLeast : whole
-        return max(least, min(whole, most))
+    /// With a page of Search's own shown (`place`), its one panel takes the
+    /// spaces' room, or its own least if that is more.
+    /// The spaces' panels that don't all fit stop half way through one, so
+    /// the half panel at the far edge, in shadow, says there are more.
+    static func width(_ count: Int, least: CGFloat, across: CGFloat, place: SpreadPlace = .spaces) -> CGFloat {
+        let step = panelWidth + gap
+        let spaces = CGFloat(count) * step
+        let room = place == .spaces ? spaces : max(spaces, place.least + gap)
+        let whole = SpreadTray.width + room
+        guard across > 0 else { return max(least, whole) }
+        let most = across - max(pageLeast, (across * pageShare).rounded())
+        guard whole > most else { return max(least, whole) }
+        guard place == .spaces else { return max(least, most) }
+        // As many whole panels as leave room for half of one more, and that half.
+        let shown = max(1, ((most - SpreadTray.width - panelWidth / 2) / step).rounded(.down))
+        let peeking = SpreadTray.width + shown * step + panelWidth / 2
+        return max(least, min(peeking, most))
     }
 
     var body: some View {
         HStack(spacing: 0) {
             if onRight {
-                panels
+                room
                 SpreadTray(browser: browser, onRight: onRight)
             } else {
                 SpreadTray(browser: browser, onRight: onRight)
-                panels
+                room
             }
         }
         .frame(minWidth: least, maxHeight: .infinity, alignment: onRight ? .trailing : .leading)
-        .background(Palette.frame)
+        // The window's ground under them, washed in the space's colour as
+        // the column and the gaps around the page are (ContentView), so the
+        // tray, the gaps and the window's edge all wear it.
+        .background {
+            ZStack {
+                Palette.frame
+                if !browser.glassy && !browser.homeBehindChrome { SpaceWash(look: browser.wash) }
+            }
+        }
         .opacity(phase == .hidden ? 0 : 1)
         .onExitCommand { browser.toggleSpacesSpread() }
         // First drawn stacked and lifted, then dropped and fanned out a turn
@@ -370,6 +456,21 @@ struct SpacesSpread: View {
                 guard browser.spreadClosing else { return }
                 browser.finishClosingSpread()
             }
+        }
+    }
+
+    /// Beside the tray: every space's panel, or the page picked in the tray.
+    @ViewBuilder private var room: some View {
+        if browser.spreadShows == .spaces || !browser.prefs.spreadPages {
+            panels
+                .transition(.opacity)
+        } else {
+            SpreadPagePanel(browser: browser, place: browser.spreadShows)
+                .padding(.trailing, SpacesSpread.gap)
+                .padding(.leading, onRight ? SpacesSpread.gap : 0)
+                .padding(.vertical, Metrics.cardGap)
+                .opacity(phase == .out ? 1 : 0)
+                .transition(.opacity)
         }
     }
 
@@ -416,13 +517,112 @@ struct SpacesSpread: View {
             }
             .padding(.trailing, SpacesSpread.gap)
             .padding(.leading, onRight ? SpacesSpread.gap : 0)
-            .padding(.vertical, Metrics.cardGap)
+            // Scrolled to its end, the last panel clear of the page's corner.
+            .padding(onRight ? .leading : .trailing, page.corner)
+            // Where the row is in the room, as it scrolls (Hidden). Read
+            // where it is, not passed up as a preference: those don't come
+            // out of the scroll view.
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SpacesSpread.room)) } action: { hidden.row = $0 }
         }
+        .coordinateSpace(name: SpacesSpread.room)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { hidden.room = $0 }
         .defaultScrollAnchor(onRight ? .trailing : .leading)
+        // The tray's shadow on the panels gone under it, and the shade on
+        // the half panel at the far edge, saying there are more past it.
+        .overlay { edgeShades.allowsHitTesting(false) }
+        // Run on under the page's card as far as its corner, but seen there
+        // only outside its rounded corners, and taking no clicks there: the
+        // card's corner lies over the panel, not beside it.
+        .mask { PeekMask(page: inRoom, onRight: onRight) }
+        .contentShape(PeekMask(page: inRoom, onRight: onRight))
+        .padding(onRight ? .leading : .trailing, -page.corner)
+        // Only as tall as the panels: the shades, and the edges they slide
+        // under, stop where they do, the window's ground above and below.
+        .padding(.vertical, Metrics.cardGap)
         // Let go anywhere else among them: nothing more moves.
         .onDrop(of: [.text], delegate: SpreadDrop(browser: browser, target: nil, dragging: $dragging,
                                                   carried: $carried, over: $over, overGroup: $overGroup))
     }
+
+    /// The page's card as the room sees it: from the panels' top, not the window's.
+    private var inRoom: PageCard {
+        PageCard(corner: page.corner, top: max(0, page.top - Metrics.cardGap),
+                 bottom: max(0, page.bottom - Metrics.cardGap))
+    }
+
+    static let room = "SpacesSpread.room"
+    /// How wide the tray's shadow falls on the panels under it.
+    static let trayShadow: CGFloat = 16
+    /// How far into the room from the far edge the shade reaches: over the
+    /// half panel left showing there, and a little past.
+    static let farShade: CGFloat = panelWidth * 0.4
+
+    /// The two shades, each only while there are panels past its edge, and
+    /// only once they are out: the tray's on its side, the far one on the other.
+    private var edgeShades: some View {
+        let out = phase == .out
+        let underTray = out && (onRight ? hidden.pastTrailing : hidden.pastLeading) > 1
+        let beyond = out && (onRight ? hidden.pastLeading : hidden.pastTrailing) > 1
+        let trayEdge: Alignment = onRight ? .trailing : .leading
+        let farEdge: Alignment = onRight ? .leading : .trailing
+        return ZStack {
+            LinearGradient(colors: [.black.opacity(0.28), .black.opacity(0)],
+                           startPoint: onRight ? .trailing : .leading, endPoint: onRight ? .leading : .trailing)
+                .frame(width: SpacesSpread.trayShadow)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: trayEdge)
+                .opacity(underTray ? 1 : 0)
+            LinearGradient(stops: [.init(color: .black.opacity(0), location: 0),
+                                   .init(color: .black.opacity(0.18), location: 0.55),
+                                   .init(color: .black.opacity(0.28), location: 1)],
+                           startPoint: onRight ? .trailing : .leading, endPoint: onRight ? .leading : .trailing)
+                // On under the page's corners too, where the panel shows.
+                .frame(width: SpacesSpread.farShade + page.corner)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: farEdge)
+                .opacity(beyond ? 1 : 0)
+        }
+        .animation(.easeOut(duration: 0.18), value: underTray)
+        .animation(.easeOut(duration: 0.18), value: beyond)
+    }
+}
+
+/// The page's card as the panels see it: its corner, and how far its top
+/// and foot lie from the window's. No corner, no card: the page meets the
+/// panels square.
+struct PageCard: Equatable {
+    var corner: CGFloat = 0
+    var top: CGFloat = 0
+    var bottom: CGFloat = 0
+}
+
+/// The panels' room, and past its far edge, the slivers outside the page's
+/// rounded corners: there the panel at the edge shows on under the corner.
+private struct PeekMask: Shape {
+    let page: PageCard
+    let onRight: Bool
+
+    /// `rect` runs `page.corner` past the room, under the card: that strip
+    /// is seen only outside the card's rounded corners.
+    func path(in rect: CGRect) -> Path {
+        let c = min(page.corner, rect.width)
+        let room = CGRect(x: onRight ? rect.minX + c : rect.minX, y: rect.minY,
+                          width: rect.width - c, height: rect.height)
+        guard c > 0 else { return Path(room) }
+        let far: CGFloat = 10_000
+        let strip = CGRect(x: onRight ? rect.minX : rect.maxX - c, y: rect.minY, width: c, height: rect.height)
+        let card = CGRect(x: onRight ? rect.minX + c - far : rect.maxX - c, y: rect.minY + page.top,
+                          width: far, height: max(0, rect.height - page.top - page.bottom))
+        // Round at the top too, the rows in the card or not (CardClip).
+        let outline = RoundedRectangle(cornerRadius: page.corner, style: .continuous).path(in: card)
+        return Path(room).union(Path(strip).subtracting(outline))
+    }
+}
+
+/// How far the panels' row runs past each edge of the room they scroll in.
+private struct Hidden: Equatable {
+    var row: CGRect = .zero
+    var room: CGFloat = 0
+    var pastLeading: CGFloat { max(0, -row.minX) }
+    var pastTrailing: CGFloat { max(0, row.maxX - room) }
 }
 
 /// A panel carried over another: the two change places as it comes, and
@@ -577,12 +777,25 @@ private struct SpreadTray: View {
 
     var body: some View {
         VStack(spacing: 4) {
-            // The panels are the spaces, so it is the one picked; a click
-            // is the spaces' menu, as the space's button at the foot gives.
-            TrayButton(icon: "square.on.square", label: "Spaces", on: true) { SpaceMenu.show(for: browser) }
-            TrayButton(icon: "bookmark", label: "Bookmarks") { open(.bookmarks) }
-            TrayButton(icon: "arrow.down.circle", label: "Downloads") { open(.downloads) }
-            TrayButton(icon: "gearshape", label: "Settings") { open(.settings) }
+            if browser.prefs.spreadPages {
+                // Each shows its place beside the tray, in the panels' room;
+                // the one shown is picked (#1958).
+                TrayButton(icon: "square.on.square", label: "Spaces", on: shows(.spaces)) { browser.showInSpread(.spaces) }
+                TrayButton(icon: "bookmark", label: "Bookmarks", on: shows(.bookmarks)) { browser.showInSpread(.bookmarks) }
+                TrayButton(icon: "arrow.down.circle", label: "Downloads", on: shows(.downloads)) { browser.showInSpread(.downloads) }
+                TrayButton(icon: "gearshape", label: "Settings", on: shows(.settings)) { browser.showInSpread(.settings) }
+                TrayButton(icon: "clock", label: "History", on: shows(.history)) { browser.showInSpread(.history) }
+                TrayButton(icon: "archivebox", label: "Archive", on: shows(.archive)) { browser.showInSpread(.archive) }
+            } else {
+                // The panels are the spaces, so it is the one picked; a click
+                // is the spaces' menu, as the space's button at the foot gives.
+                TrayButton(icon: "square.on.square", label: "Spaces", on: true) { SpaceMenu.show(for: browser) }
+                TrayButton(icon: "bookmark", label: "Bookmarks") { open(.bookmarks) }
+                TrayButton(icon: "arrow.down.circle", label: "Downloads") { open(.downloads) }
+                TrayButton(icon: "gearshape", label: "Settings") { open(.settings) }
+                TrayButton(icon: "clock", label: "History") { open(.history) }
+                TrayButton(icon: "archivebox", label: "Archive") { open(.archive) }
+            }
             Spacer(minLength: 0)
             Door(icon: "rectangle.split.3x1", on: true, help: "Put the spaces away") {
                 browser.toggleSpacesSpread()
@@ -601,7 +814,10 @@ private struct SpreadTray: View {
         .frame(maxHeight: .infinity)
     }
 
-    /// One of Search's own pages, in a tab, and the panels put away to show it.
+    private func shows(_ place: SpreadPlace) -> Bool { browser.spreadShows == place }
+
+    /// Without Bookmarks, Downloads and Settings beside the spaces: one of
+    /// Search's own pages, in a tab, and the panels put away to show it.
     private func open(_ kind: InternalPage.Kind) {
         browser.closeSpacesSpread()
         _ = browser.show(InternalPage(kind))
@@ -615,6 +831,7 @@ private struct TrayButton: View {
     var on = false
     let act: () -> Void
     @State private var hovering = false
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Button(action: act) {
@@ -629,10 +846,19 @@ private struct TrayButton: View {
             }
             .foregroundStyle(on || hovering ? Palette.ink : Palette.ink.opacity(0.65))
             .frame(width: SpreadTray.width - 16, height: 56)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(on ? Palette.wash : hovering ? Palette.hover : .clear)
-            )
+            .background {
+                // Picked: a soft white card on the tray's grey, as a
+                // segmented control's chosen segment; hovered, a wash.
+                if on {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Palette.ground.opacity(scheme == .dark ? 0.9 : 0.95))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Palette.hairline, lineWidth: 0.5))
+                        .shadow(color: .black.opacity(scheme == .dark ? 0.3 : 0.06), radius: 1.5, y: 0.5)
+                } else if hovering {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Palette.hover)
+                }
+            }
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -640,6 +866,44 @@ private struct TrayButton: View {
         .animation(Motion.quick, value: hovering)
         .accessibilityLabel(label)
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// Bookmarks, Downloads or Settings in the panels' room: one panel, the
+/// page as its tab would draw it, on the page's own ground.
+private struct SpreadPagePanel: View {
+    @ObservedObject var browser: Browser
+    let place: SpreadPlace
+
+    var body: some View {
+        content
+            .environment(\.asTab, true)
+            // In English, as the words are (InternalPageView).
+            .environment(\.locale, Locale(languageCode: .english, languageRegion: Locale.current.region))
+            // Its own state for each: Bookmarks' search doesn't follow you
+            // into Downloads.
+            .id(place)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+            .background(Palette.ground)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 1))
+    }
+
+    @ViewBuilder private var content: some View {
+        switch place {
+        case .spaces:
+            EmptyView()
+        case .bookmarks:
+            BookmarksPanel(browser: browser, bookmarks: browser.bookmarks)
+        case .downloads:
+            DownloadsPanel(browser: browser, loot: browser.loot, close: { browser.showInSpread(.spaces) })
+        case .settings:
+            SettingsPanel(browser: browser, prefs: browser.prefs, asked: browser.settingsPage.rawValue)
+        case .history:
+            HistoryPanel(browser: browser)
+        case .archive:
+            ArchivePanel(browser: browser, archive: browser.archive)
+        }
     }
 }
 
@@ -674,13 +938,9 @@ private struct SpreadPanel: View {
     /// so the second click of a double-click can take it back.
     @State private var going: DispatchWorkItem?
 
-    /// Its tabs: the column's own for the space on screen, as it was left
-    /// for any other. Blank tabs are left out: there is nothing to go back to.
-    private var row: Parked {
-        space.id == browser.spaceID
-            ? Parked(tabs: browser.tabs, active: browser.activeID, splits: browser.splits, groups: browser.tabGroups)
-            : browser.parked[space.id] ?? Parked(tabs: [], active: nil)
-    }
+    /// Its tabs (Browser.spreadRow). Blank tabs are left out: there is
+    /// nothing to go back to.
+    private var row: Parked { browser.spreadRow(space.id) }
 
     var body: some View {
         let row = self.row

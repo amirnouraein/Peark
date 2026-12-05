@@ -83,11 +83,47 @@ enum WhatsNew {
         Toggle(title: "AI on pages", detail: "Summarize a page or ask about it. Choose where it runs in Settings › AI.",
                since: "1.0.5", get: { $0.ai }, set: { $0.ai = $1 }),
     ] : []) + [
+        Toggle(title: "Window buttons beside the tabs in full screen", detail: "Close and leave full screen without the pointer going to the top.",
+               since: "1.0.25", get: { $0.lightsInFullScreen }, set: { $0.lightsInFullScreen = $1 }, settingsID: "window.lightsFullScreen"),
+
+        Toggle(title: "Float the hidden column as a card", detail: "Edge to edge, the column comes out over the page as a rounded card.",
+               since: "1.0.25", get: { $0.floatingColumn }, set: { $0.floatingColumn = $1 },
+               shown: { $0.sidebar && !$0.cards }, settingsID: "sidebar.floating"),
+
+        Toggle(title: "A slash on a pinned row away from its page", detail: "Icon, /, then the page you're on, as in Arc.",
+               since: "1.0.25", get: { $0.pinSlash }, set: { $0.pinSlash = $1 },
+               shown: { $0.sidebar && $0.listsPins }, settingsID: "pins.slash"),
+
+        Toggle(title: "Preview every tab on hover", detail: "The card pins show, for any tab in the column too.",
+               since: "1.0.25", get: { $0.tabPreviews }, set: { $0.tabPreviews = $1 },
+               shown: { $0.sidebar }, settingsID: "tabs.preview"),
+
+        Toggle(title: "Clear keeps the tab you're on", detail: "A first click on Clear closes the tabs behind it, a second that one too.",
+               since: "1.0.25", get: { $0.clearKeepsFront }, set: { $0.clearKeepsFront = $1 }, settingsID: "tabs.clearKeepsFront"),
+
         Toggle(title: "⌘T always opens another tab", detail: "Even with an empty new tab already open, as in Safari.",
                since: "1.0.25", get: { $0.newTabEveryTime }, set: { $0.newTabEveryTime = $1 }),
 
         Toggle(title: "Escape stops a page that is loading", detail: "Once nothing else is up for Escape to put away, as in Safari.",
                since: "1.0.25", get: { $0.escapeStopsLoading }, set: { $0.escapeStopsLoading = $1 }),
+
+        Toggle(title: "Cards and addresses saved in Search", detail: "Under a checkout's boxes after Touch ID. The security code is never kept.",
+               since: "1.0.25", get: { $0.fillsCards }, set: { prefs, on in if !on || CardKeeper.usable { prefs.fillsCards = on } },
+               settingsID: "cards.fill"),
+
+        Toggle(title: "Keep media keys on a paused tab", detail: "The play key and AirPods stay with the tab you paused, with Search in the background.",
+               since: "1.0.25", get: { $0.keepsMediaKeys }, set: { $0.keepsMediaKeys = $1 }, settingsID: "media.keepKeys"),
+
+        Toggle(title: "Sleep pages that save by themselves", detail: "Google Docs, Sheets and Slides sleep like other tabs, even with something typed in them.",
+               since: "1.0.25", get: { $0.sleepsSelfSaving }, set: { $0.sleepsSelfSaving = $1 }),
+
+        Toggle(title: "Close button in the middle of the icon", detail: "With icons only, a big × on the tab you're on as soon as the pointer is over it.",
+               since: "1.0.25", get: { $0.iconCrossInMiddle }, set: { $0.iconCrossInMiddle = $1 },
+               shown: { $0.sidebar && $0.sideIcons }, settingsID: "sidebar.icons.crossMiddle"),
+
+        Toggle(title: "The address field from any app, in Search too", detail: "Your key brings the same floating field up with Search in front.",
+               since: "1.0.25", get: { $0.launcherInSearch }, set: { $0.launcherInSearch = $1 },
+               shown: { $0.launcher && $0.launcherKey != nil }, settingsID: "launcher.inSearch"),
 
         Toggle(title: "Address bar above the page", detail: "With the tabs down a side, the address in a row of its own across the page's top, as in Chrome.",
                since: "1.0.23", get: { $0.addressPlace == .page }, set: { $0.addressPlace = $1 ? .page : .side },
@@ -439,6 +475,9 @@ enum WhatsNew {
             return false
         }
         guard store.string(forKey: seenKey) != current.version else { return false }
+        // A card seen since the iPhone block came onto it (1.0.18) already
+        // offered it, or the welcome did: not offered again (OptIn.shownKey).
+        if let before = store.string(forKey: seenKey), !older(before, than: OptIn.shownSince) { OptIn.markShown(store) }
         store.set(current.version, forKey: seenKey)
         store.set(current.version, forKey: dotKey)
         return prefs.updateNote
@@ -1158,12 +1197,13 @@ struct WhatsNewCard: View {
     static let lines = ["A few small improvements and fixes.", "New: addresses like umbrel.local now open."]
 
     /// The email block (OptIn.swift), read once as the card opens: offered
-    /// until an email has been given, and kept after one is, for its thanks.
+    /// on one card only (OptIn.cardOffers), and kept after an email is
+    /// given, for its thanks.
     @State private var offering: Bool?
     @ObservedObject private var reach = OptIn.Reach.shared
 
     /// Left off while the Mac is offline, where a press could only fail.
-    private var showsOptIn: Bool { (optInForced ?? offering ?? OptIn.offered()) && (optInForced != nil || reach.online) }
+    private var showsOptIn: Bool { (optInForced ?? offering ?? OptIn.cardOffers()) && (optInForced != nil || reach.online) }
 
     var body: some View {
         Plate(Self.title, width: 420, close: close) {
@@ -1211,7 +1251,9 @@ struct WhatsNewCard: View {
         }
         .onExitCommand(perform: close)
         .onAppear {
-            if offering == nil { offering = OptIn.offered() }
+            if offering == nil { offering = OptIn.cardOffers() }
+            // Seen once is enough: the next version's card leaves it out.
+            if optInForced == nil, showsOptIn { OptIn.markShown() }
         }
     }
 }

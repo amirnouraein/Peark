@@ -144,6 +144,25 @@ final class Bench {
         }
     }
 
+    /// Search's own window buttons in full screen (FullScreenLights): each
+    /// button's left edge and middle from the window's top-left, as `lights`
+    /// gives macOS's, and whether it takes a click. None unless Settings asks
+    /// for them and the window is in full screen, which a probe tells it with
+    /// `ui fullscreen`.
+    static func ownLights(of window: NSWindow) -> [[[String: Any]]] {
+        func rows(in view: NSView) -> [FullScreenLights.Row] {
+            (view as? FullScreenLights.Row).map { [$0] } ?? view.subviews.flatMap(rows(in:))
+        }
+        guard let content = window.contentView else { return [] }
+        return rows(in: content).filter { !$0.isHiddenOrHasHiddenAncestor }.map { row in
+            row.buttons.map { button in
+                let frame = button.convert(button.bounds, to: nil)
+                return ["x": Int(frame.minX.rounded()), "y": Int((window.frame.height - frame.midY).rounded()),
+                        "enabled": button.isEnabled]
+            }
+        }
+    }
+
     // MARK: - who switched it on
 
     /// Whether the bench was switched on in Settings, by you. The setting
@@ -534,6 +553,20 @@ final class Bench {
                 // Steps of a notch: positions it went through before the next.
                 answer(["positions": seen, "last": seen.last?[1] ?? -1, "smooth": WheelGlide.on])
             }
+
+        case "pause-capture":
+            // A tab's camera or microphone mark pressed, or its menu item
+            // chosen (CaptureSign.swift): "device" camera or microphone,
+            // "paused" true or false. Only on a SEARCH_PROBE run.
+            guard Store.testing else { answer(["error": "pause-capture only works on a --test run"]); return }
+            guard let tab = find(request, in: browser) else { answer(missing(request)); return }
+            let paused = request["paused"] as? Bool ?? true
+            switch request["device"] as? String {
+            case "camera": tab.pauseCamera(paused)
+            case "microphone": tab.pauseMicrophone(paused)
+            default: answer(["error": "pause-capture needs a device: camera or microphone"]); return
+            }
+            answer(["ok": true])
 
         case "mute":
             // The tab's speaker turned off, as its button would: for probes,
@@ -1161,7 +1194,7 @@ final class Bench {
                 store.set(Date().addingTimeInterval(-86_400 * (request["days"] as? Double ?? 0)), forKey: IPhoneAsk.newTabSinceKey)
                 answer(state())
             case "reset":
-                for key in [IPhoneAsk.dismissedKey, IPhoneAsk.newTabSinceKey, OptIn.joinedKey, OptIn.betaKey] { store.removeObject(forKey: key) }
+                for key in [IPhoneAsk.dismissedKey, IPhoneAsk.newTabSinceKey, OptIn.joinedKey, OptIn.betaKey, OptIn.shownKey] { store.removeObject(forKey: key) }
                 browser.iphoneAsking = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { answer(state()) }
             case "picture":
@@ -1635,7 +1668,10 @@ final class Bench {
                     "number": window.windowNumber,
                 ]
             }
-            if let window = browser.window ?? Links.window { out["lights"] = Bench.lights(of: window) }
+            if let window = browser.window ?? Links.window {
+                out["lights"] = Bench.lights(of: window)
+                out["ownLights"] = Bench.ownLights(of: window)
+            }
             if let tab = browser.active, let web = tab.built, let window = browser.window ?? Links.window, web.window === window {
                 let frame = web.convert(web.bounds, to: nil)
                 out["activePageFrame"] = [
@@ -3055,7 +3091,7 @@ final class Bench {
                 BookmarkCard.rename(kept.id, pair[1], in: browser.bookmarks)
             }
             func line(_ depth: Int, _ item: NSMenuItem) -> [String: Any] {
-                ["depth": depth, "title": item.title, "folder": item.submenu != nil, "image": item.image != nil]
+                ["depth": depth, "title": item.title, "folder": item.submenu != nil, "image": item.drawsImage]
             }
             let bar = browser.bookmarks.roots.map { node -> [String: Any] in
                 let size = NSHostingView(rootView: BookmarksBar.Item(node: node, act: {})).fittingSize
@@ -3948,6 +3984,65 @@ final class Bench {
             }
             answer(["asking": browser.asking.map { "\($0.host) \($0.wants)" } ?? "", "locationAnswered": Browser.locationAnswered ?? "",
                     "displayAnswered": Browser.displayAnswered as Any? ?? NSNull()])
+
+        case "cards":
+            // Saved cards and addresses (Cards.swift), test runs only: their
+            // shelf is the run's memory, never a keychain. "on": the switch.
+            // "add": a made-up card {number, exp, holder}; "address": one
+            // {name, street, city, postalCode, country}. "paymentOrigin": an
+            // origin to count as a payment service's (a local frame standing
+            // in for Stripe's). "forget": every card, address and yes gone.
+            // "proofAge": the last yes that many seconds old. "pick": the
+            // list's card row by number. "keep"/"drop"/"never": the save
+            // question's buttons. The answer: the cards (titles only), the
+            // list's card and address rows, the question's card, and how
+            // many times a fill asked for Touch ID (answered as `ui confirm`
+            // says).
+            guard Store.testing else { answer(["error": "cards only works on a --test run"]); return }
+            if let on = request["on"] as? Bool { browser.prefs.fillsCards = on }
+            if let origin = request["paymentOrigin"] as? String { CardGate.testPaymentOrigins.insert(origin) }
+            if request["forget"] as? Bool == true {
+                CardKeeper.shelf.cards().forEach { CardKeeper.shelf.remove(card: $0.id) }
+                CardKeeper.shelf.addresses().forEach { CardKeeper.shelf.remove(address: $0.id) }
+                CardKeeper.never = []
+                CardProof.forget()
+                CardGate.testPaymentOrigins = []
+                browser.dropCardOffer()
+            }
+            if let age = request["proofAge"] as? Double { age == 0 ? CardProof.forget() : CardProof.age(age) }
+            if let add = request["add"] as? [String: String] {
+                guard let number = add["number"].flatMap(CardNumber.clean), let expiry = add["exp"].flatMap(CardExpiry.parse),
+                      CardKeeper.shelf.keep(CardSecret(number: number, holder: add["holder"] ?? "", expiry: expiry),
+                                            nickname: add["nickname"] ?? "", replacing: nil) != nil
+                else { answer(["error": "not a card"]); return }
+            }
+            if let add = request["address"] as? [String: String] {
+                let place = SavedAddress(name: add["name"] ?? "", street: add["street"] ?? "", city: add["city"] ?? "",
+                                         postalCode: add["postalCode"] ?? "", country: add["country"] ?? "",
+                                         countryName: SavedAddress.countryName(add["country"] ?? ""), email: add["email"] ?? "")
+                CardKeeper.shelf.keep(place)
+            }
+            if request["keep"] as? Bool == true { browser.keepCardOffer() }
+            if request["drop"] as? Bool == true { browser.dropCardOffer() }
+            if request["never"] as? Bool == true { browser.neverCardOffer() }
+            if let pick = request["pick"] as? Int {
+                guard let list = browser.suggesting, list.cards.indices.contains(pick) else { answer(["error": "no card row \(pick)"]); return }
+                browser.choose(list.cards[pick])
+            }
+            let list = browser.suggesting
+            answer([
+                "on": browser.prefs.fillsCards,
+                "cards": CardKeeper.shelf.cards().map(\.title),
+                "addresses": CardKeeper.shelf.addresses().count,
+                "shown": list != nil,
+                "rows": list?.cards.map(\.title) ?? [],
+                "contacts": list?.contacts.map(\.title) ?? [],
+                "framed": list?.frame != nil,
+                "offer": browser.cardOffering?.title ?? "",
+                "never": CardKeeper.never.sorted(),
+                "proofs": CardProof.asked,
+                "asking": CardProof.asking,
+            ])
 
         case "accounts":
             // The list under the sign-in box the caret is in — passkeys, then
@@ -6003,6 +6098,19 @@ final class Bench {
                 "active": browser.active.flatMap { Store.testing || !$0.shy ? $0.address?.host() : nil } ?? "",
             ])
 
+        case "applescript":
+            // What a script reads of each browser window and small window,
+            // and the current profile (Scripting.swift), read directly as
+            // ScriptProfilesTests reads them: no Apple event is sent.
+            guard Store.testing else { answer(["error": "applescript only works on a --test run"]); return }
+            let read = { (window: NSWindow?) -> [String: Any] in
+                ["tabs": window?.scriptTabs.map(\.url) ?? [], "current": window?.scriptCurrentTab?.url ?? NSNull(),
+                 "space": window?.scriptSpace ?? NSNull(), "profile": window?.scriptProfile ?? NSNull()]
+            }
+            answer(["windows": Browsers.all.map { read($0.window) },
+                    "littles": LittleWindow.all.map { read(NSApp.window(withWindowNumber: $0.windowNumber)) },
+                    "currentProfile": (NSApp.scriptCurrentProfile as? ScriptProfile)?.name ?? NSNull()])
+
         case "launcher":
             // The address field from any app (Launcher.swift), in its model
             // alone: on a run the bench drives the key is never asked of
@@ -6602,9 +6710,16 @@ final class Bench {
                 "swipe": Double(browser.spaceSwipe),
                 // Each space off screen as a swipe draws it passing by
                 // (Parked.drawn): its groups, folded or not, and their tabs.
-                "drawn": Dictionary(uniqueKeysWithValues: browser.parked.map { id, row in
+                // And its pins, each the page that comes in with the space
+                // when the same tab is used across spaces (arrivingRow), with
+                // what its square draws of it: dimmed asleep, and its count.
+                "drawn": Dictionary(uniqueKeysWithValues: browser.parked.keys.map { id in
+                    let row = browser.arrivingRow(id)
                     let (groups, loose) = row.drawn(groupsOn: browser.prefs.usesTabGroups, splitView: browser.prefs.splitView)
                     return (browser.spaces.first { $0.id == id }?.name ?? id.uuidString, [
+                        "pins": row.tabs.filter { $0.pin != nil }.map {
+                            ["id": Bench.short($0), "asleep": $0.asleep, "unread": $0.unread ?? ""] as [String: Any]
+                        },
                         "groups": groups.map { ["name": $0.group.name, "collapsed": $0.group.collapsed,
                                                 "tabs": $0.tabs.map(Bench.short)] as [String: Any] },
                         "loose": loose.map(Bench.short),
@@ -7725,6 +7840,10 @@ final class Bench {
             "noisy": tab.noisy,
             "stilled": tab.stilled,
             "muted": tab.muted,
+            // The camera and the microphone the page has: "none", "active"
+            // or "muted" (CaptureSign.swift).
+            "camera": Bench.said(tab.capture.camera),
+            "microphone": Bench.said(tab.capture.microphone),
             // Darkened by Search, as the page last said, and what the page
             // was seen to be: dark by itself, light, or not looked at (see
             // Dusk.swift).
@@ -7819,6 +7938,15 @@ final class Bench {
 
     /// Shared with coding agents (PageRoom, in PageHands.swift).
     private var room: NSWindow? { PageRoom.shared.window }
+
+    /// A capture state as the bench says it.
+    static func said(_ state: WKMediaCaptureState) -> String {
+        switch state {
+        case .active: return "active"
+        case .muted: return "muted"
+        default: return "none"
+        }
+    }
 
     // MARK: - nothing on a screen
 
