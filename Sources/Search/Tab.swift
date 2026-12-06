@@ -138,6 +138,7 @@ enum Web {
         if Store.testing, !Store.measuring { config.preferences.inactiveSchedulingPolicy = .none }
         inspector(config.preferences)
         backspaceStays(config.preferences)
+        tabLinks(config.preferences)
         NativePiP.allow(config.preferences)
         return config
     }
@@ -223,6 +224,20 @@ enum Web {
     /// hands a change on to the page.
     @MainActor static func backspaceEverywhere() {
         for page in pages.allObjects { backspaceStays(page.configuration.preferences) }
+    }
+
+    /// Tab goes to every link on a page too, not only to fields and
+    /// buttons: Safari's "Press Tab to highlight each item on a webpage",
+    /// off there as here (#2107). ⌥Tab does the other one either way, which
+    /// WebKit decides. Buttons and other controls also follow the Mac's own
+    /// System Settings › Keyboard › Keyboard navigation, as in Safari.
+    static func tabLinks(_ preferences: WKPreferences) {
+        preferences.tabFocusesLinks = Store.settings.bool(forKey: Preferences.tabLinksKey)
+    }
+
+    /// The switch turned: every page open now follows it, without a reload.
+    @MainActor static func tabLinksEverywhere() {
+        for page in pages.allObjects { tabLinks(page.configuration.preferences) }
     }
 }
 
@@ -988,6 +1003,9 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// A private tab's own Always Allow: only for as long as the tab, never
     /// written anywhere, as its Keep This Site Awake.
     var popupSites: Set<String> = []
+    /// A private tab's own Always allow to open an app (AppSites.swift):
+    /// only for as long as the tab, never written anywhere.
+    var appSites: [String: Set<String>] = [:]
     /// Translate Page (Translate.swift): what the sign beside the title
     /// shows, the run while there is one, the frames that said they're
     /// there, a private tab's own Always Translate, and the page a tab put
@@ -1173,6 +1191,7 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         didSet {
             if pending == nil, oldValue != nil { TidyTitles.saw(self) }
             if pending == nil { restored = false }
+            if pending == nil, sleepConfirmation != nil { sleepConfirmation = nil }
         }
     }
 
@@ -2273,6 +2292,10 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// gone back to and still there, Close Tab closes it for real.
     var putAwayAt: URL?
 
+    /// The brief moon after a successful manual sleep.
+    @Published private var sleepConfirmation: UUID?
+    var showsSleepMoon: Bool { sleepConfirmation != nil }
+
     /// ⌘W on a pinned tab. The letter keeps its place in the row and the
     /// address is remembered; everything the page was holding is let go, so a
     /// pin you are not reading costs a line in a file and nothing else.
@@ -2313,7 +2336,7 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// view built to wake it opens the same page, at the same place, with
     /// Back still going back. What was typed and not sent is the one thing
     /// that can't come back, which is why the browser asks `unsaved` first.
-    func sleep(picture: Data?) {
+    func sleep(picture: Data?, showingConfirmation: Bool = false) {
         guard let url = address, let built else { return }
         memory = built.interactionState
         // A private tab's stays in memory: nothing of one is written down.
@@ -2323,6 +2346,14 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         stale = false
         pull = nil
         discard()
+        if showingConfirmation {
+            let confirmation = UUID()
+            sleepConfirmation = confirmation
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                guard let self, self.sleepConfirmation == confirmation else { return }
+                self.sleepConfirmation = nil
+            }
+        }
     }
 
     /// A page moved to another space must use that space's cookies. WebKit

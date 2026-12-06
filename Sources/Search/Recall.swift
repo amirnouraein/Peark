@@ -56,7 +56,10 @@ struct HistoryPanel: View {
     private var clearing: Bool { browser.recallMode == .clearing }
 
     var body: some View {
-        Plate("History", width: 600, close: { browser.recalling = false }) {
+        // The row reads the click's keys (TabClick); watched from here too,
+        // so a window whose tabs were never drawn still reads them.
+        _ = TabClick.watching
+        return Plate("History", width: 600, close: { browser.recalling = false }) {
             VStack(alignment: .leading, spacing: 14) {
                 Hunt(text: $browser.recallHunt, prompt: "Search everywhere you have been", focus: $hunting)
 
@@ -83,6 +86,16 @@ struct HistoryPanel: View {
                                                 // In this tab, as Chrome's
                                                 // history does: Back returns here.
                                                 (browser.pageTab(.history) ?? browser.active)?.go(to: trace.url)
+                                            },
+                                            newTab: { front in
+                                                // Behind this one, as Chrome's
+                                                // history does, so the list stays
+                                                // open for the page after it;
+                                                // with ⇧ too, in front, as a
+                                                // link's ⇧⌘-click is.
+                                                browser.open(trace.url, foreground: front,
+                                                            from: browser.pageTab(.history) ?? browser.active,
+                                                            mayWait: true)
                                             },
                                             forget: {
                                                 browser.history.forget(trace.key)
@@ -250,6 +263,7 @@ struct HistoryPanel: View {
     private struct Row: View {
         let trace: History.Trace
         let go: () -> Void
+        let newTab: (_ front: Bool) -> Void
         let forget: () -> Void
 
         @State private var hovering = false
@@ -283,7 +297,14 @@ struct HistoryPanel: View {
             .padding(.vertical, 9)
             .background(hovering ? Palette.hover : .clear)
             .contentShape(Rectangle())
-            .onTapGesture(perform: go)
+            .onTapGesture {
+                // ⌘-click opens it in a tab behind, as Chrome's history does,
+                // ⇧⌘-click in a tab in front, as a link's does. The keys are
+                // the click's own (TabClick): a tap ends after AppKit has let
+                // go of its event.
+                let flags = TabClick.flags
+                if flags.contains(.command) { newTab(flags.contains(.shift)) } else { go() }
+            }
             .onHover { hovering = $0 }
             .animation(Motion.quick, value: hovering)
         }
@@ -360,18 +381,22 @@ struct DownloadsPanel: View {
         }
     }
 
+    /// The downloads under way from this window's profile.
+    private var current: [FetchEntry] { fetches.entries.filter { $0.profile == browser.profileID } }
+
     @ViewBuilder
     private var list: some View {
-        if fetches.entries.isEmpty && loot.kept.isEmpty {
+        let current = current
+        if current.isEmpty && loot.kept.isEmpty {
             Card { Nothing("Nothing downloaded yet.") }
         } else {
             FadingScroll {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if !fetches.entries.isEmpty {
+                    if !current.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Caption("Current downloads")
                             Card {
-                                ForEach(Array(fetches.entries.enumerated()), id: \.element.id) { index, entry in
+                                ForEach(Array(current.enumerated()), id: \.element.id) { index, entry in
                                     if index > 0 { Rule() }
                                     FetchRow(
                                         entry: entry,

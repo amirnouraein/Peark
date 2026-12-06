@@ -1333,7 +1333,7 @@ struct ContentView: View {
             // here watches the downloads at all.
             .overlay {
                 if browser.prefs.animatesDownloads || browser.downloadsEdge {
-                    DownloadFlightLayer(browser: browser, fetches: browser.fetches, onRight: sideOnRight)
+                    DownloadFlightLayer(browser: browser, gauge: browser.gauge, onRight: sideOnRight)
                 }
             }
             .overlay { switcherOverlay }
@@ -1352,8 +1352,9 @@ struct ContentView: View {
             // there is to watch.
             .animation(browser.fieldShowing ? Motion.settle : Motion.quick, value: browser.fieldShowing)
             // The menu bar brought down in full screen takes the top: the bars
-            // start under it (see FullScreenReveal).
-            .padding(.top, browser.revealInset)
+            // start under it (see FullScreenReveal), unless Settings has it
+            // lie over them, the page kept still (#2112).
+            .padding(.top, browser.revealPush)
             .ignoresSafeArea()
             .background(windowSetup)
             .onChange(of: browser.prefs.sidebar) { _, _ in

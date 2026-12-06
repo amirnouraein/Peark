@@ -8,14 +8,13 @@ import UniformTypeIdentifiers
 // is the point of a browser with no features.
 
 /// What every window shares: the settings, History, bookmarks, the
-/// downloads list and the downloads under way, hidden elements, and the
-/// one floating video. Each window's Browser holds only its own tabs and
+/// downloads under way, hidden elements, and the one floating video. The
+/// downloads list is each profile's (Loot.of). Each window's Browser holds only its own tabs and
 /// what is drawn over them.
 @MainActor
 enum Shared {
     static let prefs = Preferences()
     static let curtain = Curtain()
-    static let loot = Loot()
     static let floater = Float()
     static let fetches = Fetches()
 }
@@ -892,7 +891,8 @@ final class Browser: NSObject, ObservableObject {
     // MARK: - taking things off pages
 
     let curtain = Shared.curtain
-    let loot = Shared.loot
+    /// The profile's own downloads list.
+    var loot: Loot { Loot.of(profileID) }
     let floater = Shared.floater
     /// True while the pointer is picking things to hide.
     @Published private(set) var veiling = false
@@ -2318,7 +2318,7 @@ final class Browser: NSObject, ObservableObject {
         if let cutoff {
             // A partial clear: where files came from in the range, and the
             // copies Backups kept of the rows of tabs from that day on.
-            Shared.forgetDownloadAddresses(since: cutoff)
+            Shared.forgetDownloadAddresses(of: profileID, since: cutoff)
             Backups.wipe(since: cutoff, calendar: calendar)
         } else {
             // Where links went is a list of where you have been, too.
@@ -2329,7 +2329,7 @@ final class Browser: NSObject, ObservableObject {
             // Every space shares them, so they go whichever history does.
             Favicons.shared.forgetAll()
             SiteSearch.forget()
-            Shared.forgetDownloadAddresses()
+            Shared.forgetDownloadAddresses(of: profileID)
             // The copies Backups keeps of every row of tabs are where you have
             // been too: all of them go, whichever history was cleared.
             Backups.wipe()
@@ -3214,6 +3214,8 @@ final class Browser: NSObject, ObservableObject {
     private var openedBehindLast: Tab.ID?
     /// Downloads while they happen (see Fetching.swift).
     let fetches = Shared.fetches
+    /// This profile's downloads button: its circle shows only its downloads.
+    var gauge: FetchGauge { fetches.gauge(of: profileID) }
     /// Where and when the pointer last went down in this window, in the
     /// top-left points SwiftUI's frames are in (ContentView.watchKeys): where
     /// a download's flight sets off from (DownloadFlight.swift).
@@ -3484,6 +3486,8 @@ final class Browser: NSObject, ObservableObject {
     /// rows are drawn, is kept apart too (SwipeSide).
     let spaceSwipeOffset = SwipeOffset()
     let swipeSide = SwipeSide()
+    /// How far a stroke toward the card for a new space has gone (CardRing).
+    let cardPull = CardPull()
     /// Told when a space is drawn out of its order in the map (comingSlot).
     let mapDrawn = SwipeSide()
     /// How far the column's rows are scrolled, in which space, and how far
@@ -3608,6 +3612,9 @@ final class Browser: NSObject, ObservableObject {
     /// they move down with it instead of lying under it (see
     /// FullScreenReveal). Zero when nothing is revealed.
     @Published var revealInset: CGFloat = 0
+    /// How far the bars and the page move down for it: by the whole reveal,
+    /// or not at all with Settings' menu bar over the page on (#2112).
+    var revealPush: CGFloat { prefs.menuBarOverPage ? 0 : revealInset }
     /// The page as a card on the window's ground, the one switch for it
     /// (see CardEdge): with the tabs down the side, unless Settings › Tabs ›
     /// The page as a card is off, and never with the window filling the
@@ -6605,14 +6612,38 @@ final class Browser: NSObject, ObservableObject {
             } else if provider.canLoadObject(ofClass: String.self) {
                 took = true
                 _ = provider.loadObject(ofClass: String.self) { text, _ in
-                    guard let text, let url = Address.url(from: text),
-                          !["javascript", "chrome-extension", "webkit-extension"].contains(url.scheme?.lowercased() ?? "")
-                    else { return }
-                    DispatchQueue.main.async { self.open(url, foreground: true) }
+                    guard let text else { return }
+                    DispatchQueue.main.async {
+                        guard let url = self.dropped(text) else { return }
+                        self.open(url, foreground: true)
+                    }
                 }
             }
         }
         return took
+    }
+
+    /// Where text dropped on the tabs goes, as in Safari and Chrome: an
+    /// address that looks like one opens, and any other words are searched
+    /// for with the default engine. Never script or an extension's page,
+    /// never a file on disk, and never what Search's own rows carry when
+    /// they are dragged (a bookmark's, a space's or a tab's id), which can
+    /// be let go over the tabs on their way somewhere else.
+    func dropped(_ text: String) -> URL? {
+        let words = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !words.isEmpty, !Self.ownDrag(words) else { return nil }
+        if let url = Address.url(from: words) {
+            return ["javascript", "chrome-extension", "webkit-extension"].contains(url.scheme?.lowercased() ?? "") ? nil : url
+        }
+        return searchURL(for: words)
+    }
+
+    /// An id Search's own rows put on the pasteboard as they are dragged:
+    /// a bare UUID, or one after a word and a colon ("tab:", "group:").
+    nonisolated static func ownDrag(_ text: String) -> Bool {
+        let id = text.split(separator: ":", maxSplits: 1).last.map(String.init) ?? text
+        guard UUID(uuidString: id) != nil else { return false }
+        return id == text || text.dropLast(id.count + 1).allSatisfy { $0.isLetter || $0 == "-" }
     }
 
     /// ⌘⇧T. Back into the row at the place it left.
@@ -10768,6 +10799,24 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
             if Store.testing { Browser.handedOff.append("\(scheme): no app") }
             return
         }
+        // The site and the app, for Always allow (AppSites.swift): a web
+        // page's registrable domain, and the app's bundle id. Either missing,
+        // the question is asked as before, with no box.
+        let page = popupTab(for: webView)
+        // Private: the tab's, or a page in a store written nowhere. A private
+        // page with no tab to hold the choice is never offered the box.
+        let shy = page?.shy == true || !webView.configuration.websiteDataStore.isPersistent
+        let site = shy && page == nil ? nil
+            : AppSites.site(top: webView.url, frameScheme: source?.securityOrigin.protocol, frameHost: source?.securityOrigin.host)
+        let appID = AppSites.id(of: app)
+        if appAllowed(appID, site: site, in: page) {
+            if Store.testing {
+                Browser.handedOff.append("\(scheme): allowed")
+            } else {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
         // A test run can't show the question (see Dialogs): it says it would.
         if Store.testing {
             Browser.handedOff.append("\(scheme): asked")
@@ -10787,8 +10836,19 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
             alert.informativeText = "\(webView.url?.host() ?? "This page") wants to open \(name)."
             alert.addButton(withTitle: "Open")
             alert.addButton(withTitle: "Cancel")
+            // The box, only where there is a pair to keep. Unticked each
+            // time: a yes for this link is not a yes for every one after.
+            let offered = site.flatMap { site in appID.map { (site, $0) } }
+            if case let (site, _)? = offered {
+                alert.showsSuppressionButton = true
+                alert.suppressionButton?.title = AppSites.offer(site: site, app: name, shy: shy)
+                alert.suppressionButton?.state = .off
+            }
             Dialogs.show(alert, over: webView) { answer in
                 guard answer == .alertFirstButtonReturn else { return }
+                if case let (site, appID)? = offered, alert.suppressionButton?.state == .on {
+                    self.allowApp(appID, site: site, in: page, shy: shy)
+                }
                 NSWorkspace.shared.open(url)
             }
         }, drop: {})
@@ -11433,6 +11493,13 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     @objc(_webView:queryPermission:forOrigin:completionHandler:)
     func webView(_ webView: WKWebView, queryPermission name: String, forOrigin origin: WKSecurityOrigin,
                  completionHandler: @escaping (WKPermissionDecision) -> Void) {
+        // An extension's own page in a tab: what was answered for the
+        // extension (#2122) — "prompt" in a coding agent's tab or a private
+        // popup, where askedForCapture neither grants nor remembers.
+        if Browser.extensionScheme(origin.protocol) {
+            guard tab(for: webView)?.agent != true, !(popupTab(for: webView)?.shy ?? false) else { return completionHandler(.prompt) }
+            return completionHandler(Browser.extensionPermission(name, origin: origin, in: webView))
+        }
         let kind: CaptureChoices.Kind? = name == "camera" ? .camera : name == "microphone" ? .microphone : nil
         guard let kind, !origin.host.isEmpty, !Browser.extensionScheme(origin.protocol),
               tab(for: webView)?.agent != true,
@@ -11451,6 +11518,32 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         // inside Meet's page hears "prompt" as it would anywhere else.
         case true?: completionHandler(MeetPiP.grants(page: webView.url, asker: site) ? .grant : .prompt)
         case nil: completionHandler(.prompt)
+        }
+    }
+
+    /// navigator.permissions.query for the camera or microphone from an
+    /// extension's own page (its popup, side panel, a tab of its own or a
+    /// recording offscreen document): what was answered for the extension,
+    /// which askedForCapture keeps under its scheme://id and lets its next
+    /// getUserMedia straight in by. It heard "prompt" for ever, so an
+    /// extension that waits for "granted" (Shani's popup) asked again at
+    /// every open (#2122). The device-name worry of idea 1440 is a site's:
+    /// told "granted", an extension's page is let straight in as soon as it
+    /// asks, and the names come with that. A private window's, or any other
+    /// permission: "prompt", as before.
+    static func extensionPermission(_ name: String, origin: WKSecurityOrigin, in webView: WKWebView) -> WKPermissionDecision {
+        extensionPermission(name, scheme: origin.protocol, host: origin.host,
+                            persistent: webView.configuration.websiteDataStore.isPersistent)
+    }
+
+    static func extensionPermission(_ name: String, scheme: String, host: String, persistent: Bool,
+                                    settings: UserDefaults = Store.settings) -> WKPermissionDecision {
+        let kind: CaptureChoices.Kind? = name == "camera" ? .camera : name == "microphone" ? .microphone : nil
+        guard let kind, persistent, extensionScheme(scheme), !host.isEmpty else { return .prompt }
+        switch CaptureChoices.mediaDecision(kind, origin: "\(scheme.lowercased())://\(host.lowercased())", in: settings) {
+        case true?: return .grant
+        case false?: return .deny
+        case nil: return .prompt
         }
     }
 
@@ -12104,11 +12197,16 @@ extension Browser: WKDownloadDelegate {
     /// Downloads refused while the question after a refusal is up.
     private static var waitingAfterRefusal: [(Browser, FetchEntry)]?
     static var picksForTest: ((String) -> URL?)?
+    /// Running under XCTest: a modal save panel there would block the whole
+    /// run (and could come up on someone's screen), so with no pick set the
+    /// question counts as cancelled. Never true in the app.
+    private static let underTests = NSClassFromString("XCTestCase") != nil
 
     /// The save panel, opened at the downloads folder. Nil when cancelled.
     private func askWhere(_ name: String) -> URL? {
         let name = Browser.fileName(name)
         if let pick = Browser.picksForTest { return pick(name) }
+        if Browser.underTests { return nil }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = name
         panel.directoryURL = downloadsFolder
@@ -12268,12 +12366,15 @@ extension Browser: WKDownloadDelegate {
     }
 
     /// The folder you picked in place of one that refused, kept where the
-    /// refused one was set: the space's own, or Settings' downloads folder.
+    /// refused one was set: the space's own, the profile's, or Settings'
+    /// downloads folder.
     private func keepDownloadsFolder(_ folder: URL, for refused: URL) {
         guard folder.standardizedFileURL != refused.standardizedFileURL,
               downloadsFolder.standardizedFileURL == refused.standardizedFileURL else { return }
         if prefs.usesSpaces, space.downloads != nil {
             setSpaceDownloads(space.id, to: folder)
+        } else if Profiles.shared.profile(profileID).downloads != nil {
+            Profiles.shared.setDownloads(profileID, to: folder)
         } else {
             prefs.downloads = folder
         }

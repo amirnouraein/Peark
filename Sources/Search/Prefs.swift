@@ -514,7 +514,7 @@ final class Preferences: ObservableObject {
     /// and not with the column kept folded, where ⌘S is what brings it out
     /// to stay (see Fold.swift).
     var shrinks: Bool { sidebar && foldsToIcons && !sideHides }
-    /// Pulled narrower than Metrics.narrowLine, the column becomes a strip
+    /// Pulled past its least width (Metrics.narrowLine), the column becomes a strip
     /// of the sites' marks with its buttons, and pulled back out it has its
     /// titles again: under that width the rows' titles, the lights' row and
     /// the foot ran into each other. Off unless asked for; Settings ›
@@ -535,9 +535,9 @@ final class Preferences: ObservableObject {
     var iconColumn: Bool { sidebar && sideIcons && !iconsOpened || narrowStrip }
     /// The column's width as drawn: fixed with icons only, pulled by its
     /// edge otherwise (the width pulled is kept for when titles come back),
-    /// and never under the line while narrowing to the strip is on.
+    /// and never under the least width while narrowing to the strip is on.
     var columnWidth: CGFloat {
-        iconColumn ? Metrics.iconColumn : narrowsToIcons ? max(Metrics.narrowLine, sideWidth) : sideWidth
+        iconColumn ? Metrics.iconColumn : narrowsToIcons ? max(Metrics.sideMin, sideWidth) : sideWidth
     }
     /// The column's width as the page beside it is laid out: the icons'
     /// while they are opened over the page (iconsOpened).
@@ -574,6 +574,14 @@ final class Preferences: ObservableObject {
     /// see FullScreenLights). Off unless turned on.
     @Published var lightsInFullScreen: Bool {
         didSet { store.set(lightsInFullScreen, forKey: "window.lightsFullScreen") }
+    }
+    /// In full screen, the menu bar macOS brings down at the top of the
+    /// screen lies over the bars and the page, as until 1.0.17, rather than
+    /// pushing them down by what came down (FullScreenReveal, #2112). Off
+    /// unless turned on: the page then never moves as the menu bar comes
+    /// and goes, and the top of the tabs is under it while it is down.
+    @Published var menuBarOverPage: Bool {
+        didSet { store.set(menuBarOverPage, forKey: "window.menuBarOver") }
     }
     /// In edge-to-edge mode (`cards == false`), keeps the hidden or folded
     /// vertical sidebar floating as a rounded card over the page (#1952).
@@ -699,6 +707,13 @@ final class Preferences: ObservableObject {
     /// choose Always Allow on one; Settings › Privacy lists them.
     @Published var popupSites: Set<String> {
         didSet { store.set(Array(popupSites).sorted(), forKey: "privacy.popupSites") }
+    }
+    /// Sites that may open an app without asking (AppSites.swift): each a
+    /// registrable domain, with the bundle ids of the apps it may open.
+    /// Empty until you tick the box in the Open app question; Settings ›
+    /// Privacy lists them.
+    @Published var appSites: [String: Set<String>] {
+        didSet { store.set(appSites.mapValues { Array($0).sorted() }, forKey: "privacy.appSites") }
     }
     /// Tabs nobody has looked at for half an hour give their page back and
     /// keep where they were. On unless turned off.
@@ -1334,6 +1349,16 @@ final class Preferences: ObservableObject {
         }
     }
     nonisolated static let backspaceKey = "keys.backspaceBack"
+    /// Tab goes to each link on a page too, as Safari's "Press Tab to
+    /// highlight each item on a webpage" does (see Web.tabLinks). Off, as in
+    /// Safari: ⌥Tab reaches the links meanwhile (#2107).
+    @Published var tabHighlightsLinks: Bool {
+        didSet {
+            store.set(tabHighlightsLinks, forKey: Preferences.tabLinksKey)
+            Web.tabLinksEverywhere()
+        }
+    }
+    nonisolated static let tabLinksKey = "keys.tabLinks"
     /// Escape stops a page still loading, once nothing else of Search's is
     /// up for it to put away, as in Safari (#1950; idea 1636). Off unless
     /// asked for.
@@ -1423,6 +1448,12 @@ final class Preferences: ObservableObject {
         didSet { store.set(spaceButtons, forKey: Preferences.spaceButtonsKey) }
     }
     nonisolated static let spaceButtonsKey = "spaces.buttons"
+    /// With a button per space, the spaces you aren't in as small dots
+    /// in their colour; the one on screen keeps its icon (#1756). Off unless asked for.
+    @Published var spaceDots: Bool {
+        didSet { store.set(spaceDots, forKey: Preferences.spaceDotsKey) }
+    }
+    nonisolated static let spaceDotsKey = "spaces.dots"
     /// Whether the space buttons stand in for the dot: asked for, with spaces on.
     var showsSpaceButtons: Bool { spaceButtons && usesSpaces }
     /// A button at the column's foot that lays every space's column out
@@ -1971,6 +2002,7 @@ final class Preferences: ObservableObject {
         cardsInFullScreen = store.bool(forKey: "layout.cardsFullScreen")
         floatingColumn = store.bool(forKey: "sidebar.floating")
         lightsInFullScreen = store.bool(forKey: "window.lightsFullScreen")
+        menuBarOverPage = store.bool(forKey: "window.menuBarOver")
         squareFolded = store.bool(forKey: "window.squareFolded")
         addressLine = store.bool(forKey: "address.shown")
         let fades = store.bool(forKey: "scrollbars.fade")
@@ -1997,6 +2029,8 @@ final class Preferences: ObservableObject {
         // Built in, with no switch since 27 Nov 2026; a choice made before stands (see Retired).
         popupWindows = Retired.on("tabs.popupWindows", store)
         popupSites = Set(store.stringArray(forKey: "privacy.popupSites") ?? [])
+        appSites = (store.dictionary(forKey: "privacy.appSites") as? [String: [String]])?
+            .mapValues { Set($0) }.filter { !$0.value.isEmpty } ?? [:]
         sleepsTabs = store.object(forKey: "tabs.sleep") as? Bool ?? true
         dimsSleepingTabs = store.bool(forKey: "tabs.sleep.dim")
         sleepsSelfSaving = store.bool(forKey: "tabs.sleep.selfSaving")
@@ -2195,6 +2229,7 @@ final class Preferences: ObservableObject {
         splitsSideBySide = store.bool(forKey: "tabs.splitRow")
         splitControls = store.bool(forKey: "split.controls")
         backspaceGoesBack = store.bool(forKey: Preferences.backspaceKey)
+        tabHighlightsLinks = store.bool(forKey: Preferences.tabLinksKey)
         escapeStopsLoading = store.bool(forKey: "keys.escapeStops")
         keepsMediaKeys = store.bool(forKey: "media.keepKeys")
         let taps = store.object(forKey: "swipe.taps") as? Bool ?? true
@@ -2209,6 +2244,7 @@ final class Preferences: ObservableObject {
         webmail = store.string(forKey: "mail.webmail").flatMap(Webmail.init(rawValue:)) ?? .none
         sendsLinksToSpaces = store.bool(forKey: SpaceRoutes.key)
         spaceButtons = store.bool(forKey: Preferences.spaceButtonsKey)
+        spaceDots = store.bool(forKey: Preferences.spaceDotsKey)
         spreadDoor = store.bool(forKey: Preferences.spreadDoorKey)
         spreadPages = store.bool(forKey: Preferences.spreadPagesKey)
         spaceRoutes = (store.array(forKey: SpaceRoutes.rulesKey) ?? []).compactMap(SpaceRoute.init(plist:))
@@ -2373,6 +2409,7 @@ final class Preferences: ObservableObject {
         take(\.cardsInFullScreen, store.bool(forKey: "layout.cardsFullScreen"))
         take(\.floatingColumn, store.bool(forKey: "sidebar.floating"))
         take(\.lightsInFullScreen, store.bool(forKey: "window.lightsFullScreen"))
+        take(\.menuBarOverPage, store.bool(forKey: "window.menuBarOver"))
         take(\.squareFolded, store.bool(forKey: "window.squareFolded"))
         take(\.addressLine, store.bool(forKey: "address.shown"))
         take(\.scrollbarsFade, store.bool(forKey: "scrollbars.fade"))
