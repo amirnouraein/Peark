@@ -75,7 +75,8 @@ struct TabBar: View {
                 // theirs, only as tall as they are: above and below them is
                 // title bar too.
                 DragStrip(reserved: lights + dot + leading + (making ? min(540, row.room) : row.run) + Metrics.tabGap + Metrics.plusWidth, trailing: doors + 12,
-                          band: making ? nil : TabBar.band, onDoubleClick: { browser.newTabByHand() })
+                          band: making ? nil : TabBar.band, onDoubleClick: { browser.newTabByHand() },
+                          menu: { [weak b = browser] in b.map { ColumnMenu.make(for: $0, strip: true) } })
                 // And the corner the lights sit in, which is title bar too —
                 // with the stretch past the plus a full row still keeps
                 // (Metrics.tabRowHold), where to take hold when tabs fill it.
@@ -231,13 +232,15 @@ struct TabBar: View {
                         // for the space a slide brings from further along
                         // (beside, Browser.mapDrawn).
                         SwipeSided(side: browser.mapDrawn) { _ in
-                            if spaceAt > 0 {
-                                page(beside(spaceAt - 1, -1), in: geo.size.width, pill: above)
+                            // Round the ends too, while the spaces wrap.
+                            let before = browser.spaceIndex(spaceAt, step: -1), after = browser.spaceIndex(spaceAt, step: 1)
+                            if before >= 0 {
+                                page(beside(before, -1), in: geo.size.width, pill: above)
                                     .modifier(SwipeShift(offset: browser.spaceSwipeOffset, by: -Metrics.strip))
                                     .accessibilityHidden(true)
                             }
-                            if spaceAt + 1 < browser.spaces.count {
-                                page(beside(spaceAt + 1, 1), in: geo.size.width, pill: below)
+                            if after < browser.spaces.count {
+                                page(beside(after, 1), in: geo.size.width, pill: below)
                                     .modifier(SwipeShift(offset: browser.spaceSwipeOffset, by: Metrics.strip))
                                     .accessibilityHidden(true)
                             }
@@ -333,19 +336,25 @@ struct TabBar: View {
         }
         .background {
             ZStack {
-                if browser.homeBehindChrome {
-                    Palette.ground.opacity(HomeBackground.chromeTint)
+                if browser.homeCanShow {
+                    HomeBlend(mix: browser.washMix, atRest: browser.homeBehindChrome) {
+                        Color.clear
+                    } home: {
+                        Palette.ground.opacity(HomeBackground.chromeTint)
+                    }
                 }
                 landing ? Palette.hover : Color.clear
                 // The space's colour, if it has one, over whatever ground the
                 // row lies on: the window's, or the one it brings along when
                 // it comes down over the page. On glass the glass wears it.
-                if !browser.glassUnder && !browser.homeBehindChrome { SpaceWash(look: browser.wash) }
+                if !browser.glassUnder { SpaceWash(look: browser.chromeWash, mix: browser.washMix) }
                 if browser.prefs.splitView {
                     SplitDropZone(browser: browser, tab: nil, kind: .strip)
                 }
             }
         }
+        // On a Bold space, its greys; otherwise as handed down.
+        .transformEnvironment(\.greys) { if browser.boldGround { $0 = .bold } }
         // Another space's run comes in at once, not tab by tab (see SideBar).
         .transaction(value: browser.spaceID) {
             $0.animation = nil
@@ -809,9 +818,11 @@ struct Helm: View {
     @ObservedObject var browser: Browser
     /// One above the other, for the column of icons.
     var vertical = false
+    /// One page of a split's own doors (PaneToolbar); nil, the page in front.
+    var tab: Tab? = nil
 
     var body: some View {
-        if let tab = browser.active {
+        if let tab = tab ?? browser.active {
             Wheel(browser: browser, tab: tab, nav: tab.nav, vertical: vertical)
         } else {
             // Nowhere to go and nothing to reload: the doors stay in place,
@@ -832,7 +843,7 @@ struct Helm: View {
     }
 
     private struct Wheel: View {
-        let browser: Browser
+        @ObservedObject var browser: Browser
         @ObservedObject var tab: Tab
         @ObservedObject var nav: Navigation
         var vertical = false
@@ -844,6 +855,7 @@ struct Helm: View {
                 // Each can be hidden in Settings › Appearance (idea 815).
                 if !browser.prefs.hidesBack {
                     Door(icon: "chevron.left", help: "Back", shortcut: "tabs.back", held: { Rewind.menu(tab, back: true, in: browser) }) {
+                        front()
                         browser.backClick(from: tab)
                     }
                     .overlay {
@@ -858,6 +870,7 @@ struct Helm: View {
                 }
                 if !browser.prefs.hidesForward {
                     Door(icon: "chevron.right", help: "Forward", shortcut: "tabs.forward", held: { Rewind.menu(tab, back: false, in: browser) }) {
+                        front()
                         browser.forwardClick(from: tab)
                     }
                     .overlay {
@@ -872,31 +885,41 @@ struct Helm: View {
                 }
                 // Reload, or stop while it is still coming.
                 if !browser.prefs.hidesReload {
-                Door(
-                    icon: nav.loading ? "xmark" : "arrow.clockwise",
-                    // Stop's ⌘. is the Mac's own, not one of Settings › Shortcuts.
-                    help: nav.loading ? "Stop   ⌘." : "Reload",
-                    shortcut: nav.loading ? nil : "view.reload"
-                ) {
-                    if nav.loading { tab.stop() } else { browser.reload() }
-                }
-                .disabled(!tab.isWeb)
-                .opacity(tab.isWeb ? 1 : Helm.dimmed)
-                // The menu's second item is the reason for it: ⌥⌘R has no
-                // button. Nothing to offer while the door is Stop.
-                .contextMenu {
-                    if !nav.loading && tab.isWeb {
-                        Button("Reload Page") { browser.reload() }
-                            .shortcut("view.reload")
-                        Button("Reload Page From Origin") { browser.reload(fromOrigin: true) }
-                            .shortcut("view.reloadOrigin")
+                    let enabled = nav.loading ? tab.isWeb : browser.reloadTargets().contains(where: \.isWeb)
+                    Door(
+                        icon: nav.loading ? "xmark" : "arrow.clockwise",
+                        // Stop's ⌘. is the Mac's own, not one of Settings › Shortcuts.
+                        help: nav.loading ? "Stop   ⌘." : "Reload",
+                        shortcut: nav.loading ? nil : "view.reload"
+                    ) {
+                        front()
+                        if nav.loading { tab.stop() } else { browser.reload() }
                     }
-                }
+                    .disabled(!enabled)
+                    .opacity(enabled ? 1 : Helm.dimmed)
+                    // ⌥⌘R has no button. Nothing to offer while the door is Stop.
+                    .contextMenu {
+                        if !nav.loading && enabled {
+                            Button("Reload Page") { front(); browser.reload() }
+                                .shortcut("view.reload")
+                        }
+                        if !nav.loading && tab.isWeb {
+                            Button("Reload Page From Origin") { front(); browser.reload(fromOrigin: true) }
+                                .shortcut("view.reloadOrigin")
+                        }
+                    }
                 }
             }
             .animation(Motion.quick, value: back)
             .animation(Motion.quick, value: forward)
             .animation(Motion.quick, value: nav.loading)
+        }
+
+        /// A split page's door, pressed: that page to the front first, as a
+        /// click on it would, so the browser's back, forward and reload,
+        /// which act on the page in front, act on this one.
+        private func front() {
+            if browser.activeID != tab.id { browser.focusPane(tab) }
         }
     }
 }
@@ -1009,6 +1032,9 @@ private struct TabPill: View, Equatable {
     @State private var dwelled = false
     @State private var shake: CGFloat = 0
     @State private var pressed = false
+    /// The press just made picked this tab (TabPress): the release has then
+    /// nothing left to do but let the press go.
+    @State private var selectedOnPress = false
     /// The page process's memory, in the title's place once the pointer has
     /// rested here (Settings › Tabs › Memory).
     @State private var memory: String?
@@ -1129,29 +1155,36 @@ private struct TabPill: View, Equatable {
         .modifier(Shake(travel: shake))
         .modifier(Give(pressed: pressed && prefs.tabsGive))
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .modifier(Pressing(down: $pressed, enabled: prefs.tabsGive))
-        // Never both at once.
+        // The press brings the tab forward, as a row down the column's does:
+        // on the release it was half a click late, which read as a pause on
+        // every click, and the give under the hand came before the tab did.
+        // A tab picked with ⌘ is the hand's for a drag, not a tab to choose.
         //
-        // A view carrying a single tap *and* a double tap has to wait out the
-        // system's double-click delay before it can conclude that a click was
-        // single — and that delay is a preference, adjustable up to a second.
-        // Which is exactly how long a tab took to come forward.
+        // What is left to the release is the tab already on screen: its
+        // address, and nothing at all on a pinned square.
         //
-        // So each tab carries one gesture. The pinned square you are already
-        // on has nothing to do on a single click, so it takes the double one
-        // and goes back to the page it was pinned at — or, there already,
-        // edits its letter; everything else answers the first click at
-        // once. Change Letter in the menu covers the rest.
-        .modifier(OneClick(double: live && pinned) {
-            guard TabClick.flags.intersection([.command, .shift, .option]).isEmpty else { return }
+        // The second press of a double-click is the press's own to hear, not
+        // a tap counting to two: a view carrying a single tap *and* a double
+        // tap has to wait out the system's double-click delay before it can
+        // conclude that a click was single — a preference, adjustable up to a
+        // second. So each tab carries one click (see PinDouble).
+        .modifier(TabPress(enabled: !editing && !lettering && !browser.isPickedAmongOthers(tab), active: live,
+                           selected: $selectedOnPress, pressing: $pressed, again: { opened in
+            // A pin's square only: another tab has no page to go home to.
+            guard pinned,
+                  PinDouble.goesHome(clicks: 2, live: live, opened: opened, wandered: PinDouble.wandered(tab)) else { return }
             browser.clearTabSelection()
-            if live && pinned {
-                browser.goHome(tab)
-            } else if live && !pinned {
-                browser.beginTabEdit(tab)
-            } else {
-                browser.select(tab)
-            }
+            browser.goHome(tab)
+        }) {
+            browser.clearTabSelection()
+            browser.select(tab, taking: true)
+        })
+        .modifier(OneClick(double: false) {
+            guard !selectedOnPress, TabClick.flags.intersection([.command, .shift, .option]).isEmpty else { return }
+            // A pinned square is already its page: a click on it does no more.
+            guard !(live && pinned) else { return }
+            browser.clearTabSelection()
+            if live { browser.beginTabEdit(tab) } else { browser.select(tab, taking: true) }
         })
         .modifier(ModifiedTabClick(browser: browser, tab: tab, enabled: !editing))
         .overlay { MiddleClick(act: close) }
@@ -1262,7 +1295,8 @@ private struct TabPill: View, Equatable {
                 // The page is translated (Translate.swift).
                 TranslateSign(tab: tab, colour: colour)
                 TitleAtRest(label: tab.label, rest: rest, shown: atRest, hovering: hovering,
-                            size: 12.5, colour: colour, roomy: false, dim: dim, record: tab.id, memory: memory, tidy: tab.glint)
+                            size: 12.5, colour: colour, roomy: false, dim: dim, record: tab.id, memory: memory,
+                            tidy: tab.glint, pullRequestStatus: tab.pullRequestStatus)
             }
 
             Spacer(minLength: Metrics.tabSpring)
@@ -1431,6 +1465,10 @@ struct Carried: ViewModifier {
     var land: ((CGPoint?) -> Bool)? = nil
     /// Over that block: faint, so the place it opened shows through.
     var faded = false
+    /// Called with the place it would take among its own rows, instead of
+    /// `move`: the rows are not moved for it, the place shown where it
+    /// would land (Side.showPlace), and they move once when it is let go.
+    var showPlace: ((Int) -> Void)? = nil
     /// Told when the tab is picked up and when it is put down, called off
     /// or cancelled: the row it is carried along can show its tabs' shapes.
     var holding: ((Bool) -> Void)? = nil
@@ -1512,6 +1550,10 @@ struct Carried: ViewModifier {
                         // After the update, which works out the half of a
                         // pair that was picked up.
                         lift(at: value.location)
+                        // Over another tab's middle, the split it would make
+                        // is shown on that row (TabMerge): not also a place
+                        // among the rows to move to (showPlace).
+                        if splitting, let showPlace, TabMerge.shared.shown != nil { showPlace(index) }
                         if splitting || crossed || overPage { return }
                         // A tab of a group, or one over a group, lands where
                         // it is let go (see GroupDropFrames.resolve) rather
@@ -1529,7 +1571,9 @@ struct Carried: ViewModifier {
                         } else {
                             target = Carried.slot(at: start + travel, carrying: index, in: steps)
                         }
-                        if target != index {
+                        if let showPlace {
+                            showPlace(target)
+                        } else if target != index {
                             reordered = true
                             withAnimation(Motion.settle) { move(target) }
                         }
@@ -1547,10 +1591,25 @@ struct Carried: ViewModifier {
                             // before anything else here.
                             let cancelled: Bool
                             if case .cancelled = finished.drop { cancelled = true } else { cancelled = false }
-                            if land?(cancelled ? nil : value.location) != true {
+                            // A split shown, onto a tab or a page, is what
+                            // letting go makes: the place among the rows a
+                            // row shows (showPlace) is called off for it.
+                            let splits: Bool
+                            switch finished.drop {
+                            case .onto, .stage: splits = true
+                            default: splits = false
+                            }
+                            if splits { _ = land?(nil) }
+                            if splits || land?(cancelled ? nil : value.location) != true {
                                 switch finished.drop {
-                                case .stage(let target, let onLeft):
-                                    browser.pair(source, with: target, onLeft: onLeft)
+                                case .stage(let target, let edge):
+                                    // A tab of a split carries the whole split.
+                                    if browser.split(for: source).map({ !$0.contains(target.id) }) == true {
+                                        browser.dropGroup(source, onto: target, on: edge)
+                                    } else {
+                                        browser.pair(source, with: target, on: edge,
+                                                     whole: browser.dropsOnWholeSplit(source, onto: target))
+                                    }
                                 case .onto(let target, let onLeft):
                                     // The pair stands where the tab it was
                                     // let go on is (Browser.pair).
@@ -2346,9 +2405,7 @@ struct TabMenu: View {
         Button("Put to Sleep") { browser.sleepByHand(tab) }
         .disabled(browser.awake(because: tab, byHand: true) != nil)
         Divider()
-        if browser.putsAway(tab) {
-            // A grouped tab's page: put away, as its minus does, or closed
-            // for real, out of the group (idea 1189).
+        if browser.canPutAway(tab) {
             Button("Put Away") { browser.putAway(tab) }
             Button("Close Tab") { browser.close(tab) }
         } else {
@@ -2364,7 +2421,7 @@ struct TabMenu: View {
         // ⌘⇧T, and the History menu's Recently Closed, where few think to
         // look for it: here too, where tabs are closed.
         Button(browser.reopenTitle) { browser.reopen() }
-            .disabled(browser.ghosts.isEmpty)
+            .disabled(browser.ghosts.isEmpty && Browsers.lastClosedAt == nil)
     }
 }
 
@@ -2455,28 +2512,6 @@ struct TabPress: ViewModifier {
             monitor = nil
             DispatchQueue.main.async(execute: act)
             return event
-        }
-    }
-}
-
-/// Only whether the button is down on the view, by TabPress's means, for a
-/// tab whose click answers on release: the strip's pills.
-/// Only while tabs give (Settings › Tabs): otherwise the pill carries no
-/// gesture more than it did.
-struct Pressing: ViewModifier {
-    @Binding var down: Bool
-    var enabled = true
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if enabled {
-            // Gives up once the hand travels, as TabPress does. Held on
-            // however far it went, this kept the mouse from the drag that
-            // carries the tab, which never began.
-            content.onLongPressGesture(minimumDuration: .infinity, maximumDistance: TabPress.travel,
-                                       pressing: { down = $0 }, perform: {})
-        } else {
-            content
         }
     }
 }

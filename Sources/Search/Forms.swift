@@ -43,6 +43,13 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
                 guard kind == "focus", Self.sameOrigin(message.frameInfo.securityOrigin, as: tab?.pageAddress) else { return }
             }
             switch kind {
+            case "navigationKey":
+                guard message.frameInfo.isMainFrame, let key = body["key"] as? String,
+                      let page = message.webView as? PageView, tab?.built === page,
+                      body["revision"] as? Int == page.navigationRevision,
+                      let browser = ModernKeys.browser(for: page),
+                      let binding = ModernKeys.binding(for: key, in: browser) else { return }
+                binding.run(browser)
             case "cardSent":
                 // A form went out from the page with a card typed in, or a
                 // payment frame's card may be (Tab.cardSent asks it).
@@ -99,10 +106,12 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
                 }
             case "fullscreen":
                 // Late, the page's word (see immersed() below): WebKit's
-                // state has said it already. A "going" still on its way when
-                // WebKit started to give the page back is stale.
+                // state has said it already. A "going" while WebKit is still on
+                // its way in is early, our window still in view, the chrome gone
+                // before WebKit's window covered it; on its way out, stale.
                 let on = body["on"] as? Bool ?? false
-                if on, tab?.built?.fullscreenState == .exitingFullscreen { break }
+                if on, let state = tab?.built?.fullscreenState,
+                   state == .enteringFullscreen || state == .exitingFullscreen { break }
                 if tab?.immersed != on { tab?.immersed = on }
             default:
                 break
